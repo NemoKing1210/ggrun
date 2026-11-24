@@ -4,8 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { getCurrentUser } from "@/lib/infrastructure/auth/session";
 import { log } from "@/lib/infrastructure/logger";
-import type { WheelOutcome } from "@/lib/engine";
-import { answerDecision, GameLoopError, judgeDecision } from "@/lib/modules/game";
+import { answerDecision, GameLoopError, judgeDecision, type DecisionAnswered } from "@/lib/modules/game";
 import { makeToError, type ActionState } from "@/lib/use-cases/shared/action-error";
 
 const toError = makeToError(GameLoopError);
@@ -14,7 +13,7 @@ const toError = makeToError(GameLoopError);
  * An answer's state for the form: what an answer that played a turn — a
  * reaction window's (spec §7.4) — spun on its landing, for the client to show.
  */
-export type DecisionActionState = ActionState & { wheel?: WheelOutcome };
+export type DecisionActionState = ActionState & DecisionAnswered;
 
 /** The answer a form carries: the decision, the option taken, the items picked. */
 function answerOf(formData: FormData): { decisionId: string; option: string; picks: string[] } {
@@ -38,7 +37,7 @@ export async function answerDecisionAction(_prev: DecisionActionState, formData:
     revalidatePath("/board");
     revalidatePath("/feed");
     log.info("iee.decision.answer.action", { actorId: actor?.id ?? null, decisionId: answer.decisionId });
-    return { ok: answer.option, ...(answered.wheel ? { wheel: answered.wheel } : {}) };
+    return { ok: answer.option, ...answered };
   } catch (e) {
     return await toError(e, "iee.decision.answer", { actorId: actor?.id ?? null, decisionId: answer.decisionId });
   }

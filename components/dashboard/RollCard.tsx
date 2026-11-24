@@ -1,7 +1,7 @@
 "use client";
 
-import { useActionState, useCallback, useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useActionState, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { motion } from "framer-motion";
 import {
   ArrowPathIcon,
   BoltIcon,
@@ -14,10 +14,8 @@ import {
 } from "@heroicons/react/24/outline";
 import { StarIcon as StarSolid } from "@heroicons/react/24/solid";
 
-import { DiceCube } from "@/components/dice/Dice3D";
+import { TurnFeedbackContext, useTurnFeedbackAction } from "./turn-feedback";
 import { InlineGameCarousel, GameRollReveal } from "@/components/dashboard/GameRollCarousel";
-import type { WheelOutcome } from "@/lib/engine";
-import { WheelOverlay, type WheelEntries } from "@/components/game/WheelOverlay";
 import { GameDetailsModal, toGameDetails } from "@/components/game/GameDetailsModal";
 import { GameCategoryChips } from "@/components/game/GameCategoryChips";
 import { GameMetaBadges } from "@/components/game/GameMetaBadges";
@@ -87,8 +85,6 @@ interface RollCardProps {
   rerollApproved: boolean;
   lastDice: number[] | null;
   catalogGames?: PreviewGame[];
-  /** The season's item and effect views, by key — what the wheel draws. */
-  wheelEntries?: WheelEntries;
   /**
    * The open roll's turn waits for the player's reaction to the dice (wave B,
    * spec §7.4): it is answered in the reaction window, not reported again.
@@ -104,9 +100,7 @@ interface RollCardProps {
 }
 
 const initialState: PlayerActionState = {};
-const NO_ENTRIES: WheelEntries = {};
 const NO_CONDITIONS: readonly RollConditionItem[] = [];
-const MIN_DICE_MS = 2800;
 
 
 function formatDuration(ms: number) {
@@ -143,7 +137,6 @@ export default function RollCard({
   rerollApproved,
   lastDice,
   catalogGames = [],
-  wheelEntries = NO_ENTRIES,
   reacting = false,
   choosing = false,
   conditions = NO_CONDITIONS,
@@ -151,12 +144,9 @@ export default function RollCard({
   const { t } = useI18n();
   const d = t.core.dashboard;
   const [rollState, rollFormAction, rollPending] = useActionState(rollAction, initialState);
-  const [resolveState, resolveFormAction, resolvePending] = useActionState(resolveAction, initialState);
-  // The reroll goes through the same server action as pass and drop, but not
-  // through the same action state. It used to: `resolvePending` is what opens
-  // the dice overlay, so a reroll played the throw and then showed the previous
-  // move's dice as "the result" — while the server moved nobody and only
-  // swapped the game (or filed a request for a judge).
+  const resolveWithFeedback = useTurnFeedbackAction(resolveAction);
+  const confirmedTurnId = useContext(TurnFeedbackContext)?.confirmedTurnId;
+  const [resolveState, resolveFormAction, resolvePending] = useActionState(resolveWithFeedback, initialState);
   const [rerollState, rerollFormAction, rerollPending] = useActionState(resolveAction, initialState);
   useActionToast(rollState);
   useActionToast(resolveState);
@@ -169,15 +159,6 @@ export default function RollCard({
   const [carouselGames, setCarouselGames] = useState<PreviewGame[]>(catalogGames);
   const prevOpenRollId = useRef<string | null>(openRoll?.id ?? null);
   const hasMounted = useRef(false);
-
-  // The wheel result the server already decided and persisted. Shown once per
-  // resolve; dismissing it clears the local copy so a re-render cannot replay it.
-  const [wheel, setWheel] = useState<WheelOutcome | null>(null);
-
-  const [diceOverlayOpen, setDiceOverlayOpen] = useState(false);
-  const [dicePhase, setDicePhase] = useState<"spinning" | "result">("spinning");
-  const diceStartRef = useRef<number | null>(null);
-  const diceHideTimer = useRef<number | null>(null);
 
   useEffect(() => {
     setNow(Date.now());
@@ -296,24 +277,10 @@ export default function RollCard({
     }
   }, [rollPending, carouselPhase, openRoll]);
 
-  // dice inline result lifecycle — persistent result, not auto-hidden
-  useEffect(() => {
-    if (resolvePending) {
-      if (diceHideTimer.current) window.clearTimeout(diceHideTimer.current);
-      diceStartRef.current = Date.now();
-      setDicePhase("spinning");
-      setDiceOverlayOpen(true);
-      return;
-    }
-    if (diceOverlayOpen && dicePhase === "spinning") {
-      const elapsed = diceStartRef.current ? Date.now() - diceStartRef.current : MIN_DICE_MS;
-      const remain = Math.max(0, MIN_DICE_MS - elapsed);
-      const t = window.setTimeout(() => setDicePhase("result"), remain);
-      return () => window.clearTimeout(t);
-    }
-  }, [resolvePending, diceOverlayOpen, dicePhase]);
-
   const prevResolvePending = useRef(false);
+  useEffect(() => {
+    if (confirmedTurnId) setModal(null);
+  }, [confirmedTurnId]);
   useEffect(() => {
     if (prevResolvePending.current && !resolvePending && !resolveState.error) setModal(null);
     prevResolvePending.current = resolvePending;
@@ -325,23 +292,12 @@ export default function RollCard({
     prevRerollPending.current = rerollPending;
   }, [rerollPending, rerollState.error]);
 
-  // A landing cell that produced nothing at all (fallback: the subsystem is off
-  // or the pool was empty) has nothing to show, so the overlay stays closed.
-  useEffect(() => {
-    const spun = resolveState.wheel;
-    if (!spun || spun.kind === "fallback") return;
-    setWheel(spun);
-  }, [resolveState.wheel]);
-
   const busy = rollPending || resolvePending || rerollPending;
   const rerollLocked = rerollsUsed >= 1 && !rerollApproved;
   const error = openRoll ? resolveState.error : rollState.error;
   const showPendingBanner = !!pendingReroll && !!openRoll;
   const showCompletionPending = !!pendingCompletion && !!openRoll;
   const showReacting = reacting && !!openRoll;
-  // The faces the reaction window shows, while it is open; the last move's otherwise.
-  const shownDice = resolveState.reactionFaces ?? lastDice;
-
   const showCarousel = carouselPhase === "spinning" || carouselPhase === "decelerating";
   const showReveal = carouselPhase === "revealed" && !!openRoll?.game;
   const showIdle = !openRoll && carouselPhase === "idle";
@@ -363,100 +319,6 @@ export default function RollCard({
           <span className="ml-auto hidden font-mono text-[10px] uppercase tracking-widest text-dim sm:inline">{"// ACTIVE ROLL"}</span>
         )}
       </div>
-
-      <AnimatePresence>
-        {diceOverlayOpen ? (
-          <motion.div
-            key="dice-inline"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden border-b border-amber/20 bg-[#0f0f0e]/60"
-          >
-            <div className="p-4 sm:p-5">
-              <div className="mb-3 flex items-center gap-2">
-                <motion.span
-                  className="size-2 bg-amber [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]"
-                  animate={{ opacity: dicePhase === "spinning" ? [1, 0.35, 1] : 1 }}
-                  transition={dicePhase === "spinning" ? { duration: 0.7, repeat: Infinity } : {}}
-                  aria-hidden
-                />
-                <h3 className="font-display text-xs uppercase tracking-[0.16em] text-amber">
-                  {dicePhase === "spinning" ? d.dicePanelSpinning : d.dicePanelResult}
-                </h3>
-                <span className="ml-auto hidden font-mono text-[10px] tracking-widest text-dim sm:inline">
-                  {dicePhase === "spinning" ? "RNG · 3D PHYSICS" : `TOTAL ${shownDice ? shownDice.reduce((a, b) => a + b, 0) : "—"}`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDiceOverlayOpen(false)}
-                  className="ml-2 inline-flex size-6 items-center justify-center border border-dim/30 bg-background/40 text-dim hover:border-amber/40 hover:text-amber [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]"
-                  aria-label="Close dice result"
-                >
-                  <XCircleIcon className="size-3.5" aria-hidden />
-                </button>
-              </div>
-              <div className="relative overflow-hidden border border-amber/20 bg-[#0a0a09] p-5 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-                <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(to_bottom,transparent_0_3px,rgba(0,0,0,0.16)_3px_4px)] opacity-50" aria-hidden />
-                <div className="relative flex flex-col items-center gap-4">
-                  {dicePhase === "spinning" ? (
-                    <>
-                      <div className="flex items-center justify-center gap-6 py-1">
-                        <DiceCube value={3} size={56} spinning index={0} />
-                        <DiceCube value={5} size={56} spinning index={1} />
-                      </div>
-                      <p className="font-mono text-xs uppercase tracking-[0.18em] text-amber animate-pulse">{d.castingLabel}</p>
-                      <div className="h-1.5 w-full max-w-[280px] overflow-hidden border border-[#2a2a22] bg-[#1a1a14] [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                        <motion.div
-                          className="h-full w-[55%] bg-amber shadow-[0_0_8px_rgba(242,169,0,0.6)]"
-                          animate={{ x: ["-110%", "115%"] }}
-                          transition={{ duration: 0.9, repeat: Infinity, ease: "easeInOut" }}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex flex-wrap items-center justify-center gap-3 py-1">
-                        {shownDice && shownDice.length > 0 ? (
-                          <>
-                            {shownDice.map((v, i) => (
-                              <span
-                                key={`result-${i}-${v}`}
-                                className="ammo-counter flex h-11 w-11 items-center justify-center border border-amber bg-amber/10 text-lg text-amber shadow-[0_0_8px_rgba(242,169,0,0.25)] [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]"
-                              >
-                                {v}
-                              </span>
-                            ))}
-                            <span className="ml-1 inline-flex items-center gap-1.5 border border-amber/30 bg-amber/10 px-2 py-1 font-mono text-xs text-amber [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                              = {shownDice.reduce((a, b) => a + b, 0)}
-                            </span>
-                          </>
-                        ) : (
-                          <div className="flex items-center gap-3">
-                            <DiceCube value={4} size={56} spinning={false} index={0} />
-                            <DiceCube value={2} size={56} spinning={false} index={1} />
-                          </div>
-                        )}
-                      </div>
-                      <p className="font-mono text-xs uppercase tracking-widest text-dim">
-                        {shownDice && shownDice.length > 0 ? `rolled ${shownDice.join(" + ")} = ${shownDice.reduce((a, b) => a + b, 0)}` : "movement applied"}
-                      </p>
-                    </>
-                  )}
-                </div>
-              </div>
-              <p className="mt-3 text-center font-mono text-xs leading-relaxed text-dim">
-                {dicePhase === "spinning"
-                  ? "The destiny engine is rolling — movement and cell effects will be applied after the throw."
-                  : resolveState.reactionFaces
-                    ? t.iee.reaction.overlayHint
-                    : "Result locked — check your position on the board and the progress bar."}
-              </p>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
 
       <div className="p-4 sm:p-5">
         {showPendingBanner ? (
@@ -801,7 +663,6 @@ export default function RollCard({
         </form>
       </Modal>
 
-      <WheelOverlay outcome={wheel} entries={wheelEntries} onClose={() => setWheel(null)} />
 
       <GameDetailsModal
         game={modal === "details" && openRoll && openRoll.game ? toGameDetails(openRoll.game as unknown as Record<string, unknown>) : null}

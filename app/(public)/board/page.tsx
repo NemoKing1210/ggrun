@@ -1,5 +1,6 @@
 import { CELL_THEME } from "@/components/board/cell-theme";
-import { BoardView, CellTypeIcon, type BoardPlayer, type BoardRoll } from "@/components/board/board-view";
+import { BoardView, CellTypeIcon } from "@/components/board/board-view";
+import { getBoardScreen } from "@/components/board/get-board-screen";
 import { BoardLiveRefresh } from "@/components/board/board-live-refresh";
 import { EmptyState, PageHeader } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/PageContainer";
@@ -7,91 +8,29 @@ import { StatusBadge } from "@/components/ui/status";
 import { SeasonMissing } from "@/components/ui/season-missing";
 import { format } from "@/lib/i18n/format";
 import { getT } from "@/lib/i18n/server";
-import { boardObjectsBySeason, effectBadgesBySeason } from "@/lib/modules/iee/repository";
-import { getSeasonRegistry } from "@/lib/modules/iee/registry";
-import {
-  getActiveRolls,
-  getLeaderboard,
-  getSeasonStats,
-} from "@/lib/modules/season/repository/players";
-import {
-  getActiveSeason,
-  getBoardCells,
-  getMainBoard,
-} from "@/lib/modules/season/repository/seasons";
+import { getActiveSeason } from "@/lib/modules/season/repository/seasons";
 
 export async function generateMetadata() {
   const { t } = await getT();
   return { title: t.board.metaTitle };
 }
 
-export default async function BoardPage() {
+export default async function BoardPage({ searchParams }: { searchParams: Promise<{ cell?: string | string[] }> }) {
   const { t } = await getT();
   const season = await getActiveSeason();
   if (!season) return <SeasonMissing />;
 
   const kicker = format(t.core.common.seasonKicker, { season: season.title });
 
-  const [board, leaderboard, rolls, stats] = await Promise.all([
-    getMainBoard(season.id),
-    getLeaderboard(season.id),
-    getActiveRolls(season.id),
-    getSeasonStats(season.id),
-  ]);
-
-  if (!board) {
+  const screen = await getBoardScreen(season, (await searchParams).cell);
+  if (screen.state !== "ready") {
     return (
       <>
         <PageHeader kicker={kicker} title={t.board.pageTitle} />
-        <EmptyState>{t.board.emptyNoBoard}</EmptyState>
+        <EmptyState>{screen.state === "no-board" ? t.board.emptyNoBoard : t.board.emptyNoCells}</EmptyState>
       </>
     );
   }
-
-  const cells = await getBoardCells(board.id);
-  const registry = await getSeasonRegistry(season.id);
-  // What stands on the cells and whose (wave D, spec §6.18), read with the statuses.
-  const [effects, objects] = await Promise.all([effectBadgesBySeason(season.id, registry), boardObjectsBySeason(season.id, registry)]);
-  if (cells.length === 0) {
-    return (
-      <>
-        <PageHeader kicker={kicker} title={t.board.pageTitle} />
-        <EmptyState>{t.board.emptyNoCells}</EmptyState>
-      </>
-    );
-  }
-
-  const players: BoardPlayer[] = leaderboard.map((row) => ({
-    username: row.username,
-    displayName: row.displayName,
-    avatarUrl: row.avatarUrl,
-    lastSeenAt: row.lastSeenAt ? row.lastSeenAt.toISOString() : null,
-    position: row.position,
-    balancePoints: row.balancePoints,
-    status: row.status,
-    streakPass: row.streakPass,
-    streakDrop: row.streakDrop,
-    rerollsUsed: row.rerollsUsed,
-    effects: effects.get(row.id) ?? [],
-  }));
-
-  const boardRolls: BoardRoll[] = rolls.map((r) => ({
-    username: r.username,
-    displayName: r.displayName,
-    avatarUrl: r.avatarUrl,
-    lastSeenAt: r.lastSeenAt ? r.lastSeenAt.toISOString() : null,
-    gameTitle: r.gameTitle,
-    platform: r.platform,
-    rolledAt: r.rolledAt.toISOString(),
-    status: r.status,
-    coverUrl: r.coverUrl,
-    genres: r.genres ?? [],
-    metacritic: r.metacritic,
-    releasedAt: r.releasedAt ? r.releasedAt.toISOString() : null,
-    description: r.description,
-    playtimeHours: r.playtimeHours,
-    externalSource: r.externalSource,
-  }));
 
   return (
     <PageContainer>
@@ -108,14 +47,7 @@ export default async function BoardPage() {
       />
 
       <BoardLiveRefresh seasonId={season.id} />
-      <BoardView
-        cells={cells}
-        players={players}
-        rolls={boardRolls}
-        stats={stats}
-        objects={objects}
-        seasonStartedAt={season.startedAt?.toISOString() ?? null}
-      />
+      <BoardView key={`${screen.boardId}:${screen.props.initialPosition ?? ""}`} {...screen.props} />
 
       {/* Legend */}
       <section aria-label="Cell legend" className="mt-6">

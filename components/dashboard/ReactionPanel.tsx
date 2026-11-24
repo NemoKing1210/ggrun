@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useState } from "react";
 import { BoltIcon, CheckCircleIcon } from "@heroicons/react/24/outline";
 
 import { WheelOverlay, type WheelEntries } from "@/components/game/WheelOverlay";
@@ -11,6 +11,7 @@ import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import type { EntryView, WheelOutcome } from "@/lib/engine";
 import { answerDecisionAction, judgeDecisionAction, type DecisionActionState } from "@/lib/modules/iee/actions";
+import { useTurnFeedbackAction } from "./turn-feedback";
 
 /**
  * A turn paused for the player's reaction (docs/IEE_CONSTRUCTOR_SPEC.md §7.4):
@@ -44,11 +45,8 @@ function WindowCard({
 }) {
   const { t, locale } = useI18n();
   const r = t.iee.reaction;
-  const [state, formAction, pending] = useActionState(mode === "judge" ? judgeDecisionAction : answerDecisionAction, INITIAL);
-  // The landing the answer played spun its wheel already: the overlay shows what it gave.
-  useEffect(() => {
-    if (state.wheel && state.wheel.kind !== "fallback") onWheel(state.wheel);
-  }, [state.wheel, onWheel]);
+  const answerWithFeedback = useTurnFeedbackAction(answerDecisionAction, onWheel);
+  const [state, formAction, pending] = useActionState(mode === "judge" ? judgeDecisionAction : answerWithFeedback, INITIAL);
 
   const move = card.to === card.from ? r.moveNone : card.to > card.from ? r.moveForward : r.moveBack;
   return (

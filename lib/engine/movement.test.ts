@@ -59,6 +59,7 @@ describe("resolveMovement — passed", () => {
       rng: rngFor([4], DEFAULT_SEASON_CONFIG.dice.sides),
     });
     expect(resolveMovement(input)).toEqual({
+      signedSteps: 4,
       diceResults: [4],
       newPosition: 9,
       newBalancePoints: 0,
@@ -138,6 +139,7 @@ describe("resolveMovement — dropped", () => {
       rng: rngFor([2, 5], DEFAULT_SEASON_CONFIG.dice.sides),
     });
     expect(resolveMovement(input)).toEqual({
+      signedSteps: -7,
       diceResults: [2, 5],
       newPosition: 3,
       newBalancePoints: 0,

@@ -35,6 +35,7 @@ const dbFake = vi.hoisted(() => {
   }
   const selectResults: unknown[][] = [];
   const returningResults: unknown[][] = [];
+  const claimedRolls: unknown[][] = [];
   const updates: { table: unknown; values: Record<string, unknown> }[] = [];
   const inserts: { table: unknown; values: unknown }[] = [];
   function chain(resolve: () => unknown[]): Chain {
@@ -54,6 +55,7 @@ const dbFake = vi.hoisted(() => {
     select: () => chain(() => selectResults.shift() ?? []),
     update: (table: unknown) => {
       const c = chain(() => []);
+      c.returning = () => chain(() => claimedRolls.shift() ?? [{ id: "roll-1" }]);
       c.set = (values: Record<string, unknown>) => {
         updates.push({ table, values });
         return c;
@@ -75,11 +77,13 @@ const dbFake = vi.hoisted(() => {
     db,
     selectResults,
     returningResults,
+    claimedRolls,
     updates,
     inserts,
     reset: () => {
       selectResults.length = 0;
       returningResults.length = 0;
+      claimedRolls.length = 0;
       updates.length = 0;
       inserts.length = 0;
     },
@@ -104,6 +108,8 @@ const logger = vi.hoisted(() => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock("@/lib/infrastructure/logger", () => logger);
+const realtime = vi.hoisted(() => ({ publish: vi.fn() }));
+vi.mock("@/lib/realtime/bus", () => realtime);
 
 const seasons = vi.hoisted(() => ({ getMainBoard: vi.fn(), getBoardCells: vi.fn() }));
 vi.mock("@/lib/modules/season/repository/seasons", () => seasons);
@@ -314,7 +320,15 @@ describe("applyResolvedTurn — movement and cell composition", () => {
       config: config(),
     });
 
-    expect(result).toEqual({ diceResults: [1], fromPosition: 3, toPosition: 4, newBalancePoints: 10 });
+    expect(result).toEqual({
+      diceResults: [1], fromPosition: 3, toPosition: 4, newBalancePoints: 10,
+      journey: {
+        id: "move-1", seasonId: "season-1", seasonPlayerId: "sp-1", from: 3, to: 4,
+        dice: [1], outcome: "passed", segments: [{ kind: "walk", from: 3, to: 4, steps: 1 }],
+        landing: "applied", cellType: "normal", cancelled: false,
+      },
+    });
+    expect(realtime.publish).toHaveBeenCalledWith("season:season-1", "board:journey", result.journey);
 
     expect(dbFake.inserts).toContainEqual(
       expect.objectContaining({
@@ -476,6 +490,34 @@ describe("applyResolvedTurn — movement and cell composition", () => {
 });
 
 describe("applyResolvedTurn — effects inside the turn", () => {
+  it("gives only the owner the true landing when the season keeps rewards private", async () => {
+    boardWith(cell(4, "penalty", { amount: -3 }));
+    holding("ward");
+    const result = await applyResolvedTurn({
+      sp: seasonPlayer(), roll: gameRoll(), outcome: "passed", notes: null, rating: null,
+      config: config({ iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, revealDropsInFeed: false } }),
+    });
+    expect(result.journey?.landing).toBe("absorbed");
+    expect(realtime.publish).toHaveBeenCalledWith("user:user-1", "board:result", { journey: result.journey });
+    expect(realtime.publish).toHaveBeenCalledWith("season:season-1", "board:journey", { ...result.journey, landing: "hidden" });
+  });
+
+  it("does not broadcast a journey if the transaction fails", async () => {
+    await expect(applyResolvedTurn({
+      sp: seasonPlayer(), roll: gameRoll(), outcome: "passed", notes: null, rating: null, config: config(),
+      extraWrites: async () => { throw new Error("rollback"); },
+    })).rejects.toThrow("rollback");
+    expect(realtime.publish).not.toHaveBeenCalled();
+  });
+
+  it("cannot create a second move when a concurrent resolver has already claimed the roll", async () => {
+    dbFake.claimedRolls.push([]);
+    await expect(applyResolvedTurn({
+      sp: seasonPlayer(), roll: gameRoll(), outcome: "passed", notes: null, rating: null, config: config(),
+    })).rejects.toMatchObject({ code: "gameRollAlreadyResolved" });
+    expect(dbFake.inserts.filter((insert) => insert.table === movesTable)).toEqual([]);
+    expect(realtime.publish).not.toHaveBeenCalled();
+  });
   it("assigns an event cell's challenge when IEE is enabled", async () => {
     boardWith(cell(4, "event"));
     events.assignEventFromCell.mockResolvedValue([
@@ -743,6 +785,9 @@ describe("applyResolvedTurn — effects inside the turn", () => {
       ["moved_out_of_turn", "sp-2"],
     ]);
     expect(feedOfType("moved_out_of_turn")).toMatchObject({ payload: { from: 0, to: 2, key: "pursuit" } });
+    expect(realtime.publish).toHaveBeenCalledWith("season:season-1", "board:journey", expect.objectContaining({
+      seasonPlayerId: "sp-2", outcome: "relocated", segments: [{ kind: "relocate", from: 0, to: 2, steps: 0 }],
+    }));
     expect(mem.journal.map((j) => j.op)).toEqual(["grant", "fire", "move_player", "end"]);
   });
 
@@ -1023,6 +1068,7 @@ describe("the reaction window — a turn in two transactions (wave B, spec §7.4
   /** Reports the game with dice showing 1 (every draw 0): the coin may throw again. */
   async function report(over: Partial<Parameters<typeof applyResolvedTurn>[0]> = {}) {
     dbFake.returningResults.length = 0;
+    dbFake.returningResults.push([{ id: "move-1" }]);
     return applyResolvedTurn({ sp: seasonPlayer({ position: 3 }), roll: gameRoll(), outcome: "passed", notes: "gg", rating: 8, config: ieeOn(), ...over });
   }
 
@@ -1044,6 +1090,7 @@ describe("the reaction window — a turn in two transactions (wave B, spec §7.4
     const extraWrites = vi.fn(async () => {});
     const result = await report({ extraWrites, extraEvents: [{ eventType: "completion_approved", payload: { requestId: "req-1" } }] });
     expect(result).toEqual({ diceResults: [1], fromPosition: 3, toPosition: 3, newBalancePoints: 10, reaction: { decisionId: window().id, faces: [1] } });
+    expect(realtime.publish).not.toHaveBeenCalled();
     expect(movesInserted()).toEqual([]);
     expect(dbFake.updates.filter((u) => u.table === gameRollsTable)).toEqual([]);
     expect(window()).toMatchObject({ status: "pending", defaultChoice: { option: "accept" } });

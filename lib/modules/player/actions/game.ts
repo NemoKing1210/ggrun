@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 
-import type { RollOutcome, WheelOutcome } from "@/lib/engine";
+import type { BoardJourney, RollOutcome, WheelOutcome } from "@/lib/engine";
 import {
   GameLoopError,
   resolveGameRoll,
@@ -18,6 +18,7 @@ import {
 } from "@/lib/use-cases/shared/action-error";
 
 export type PlayerActionState = ActionState & {
+  journey?: BoardJourney;
   /**
    * What the landing cell's wheel produced, already decided and persisted by
    * the server. The client animates onto this result — it never picks one.
@@ -104,6 +105,7 @@ export async function resolveAction(
   const rating = ratingRaw !== undefined && ratingRaw !== "" ? Number(ratingRaw) : undefined;
 
   let wheel: WheelOutcome | undefined;
+  let journey: BoardJourney | undefined;
   let reactionFaces: number[] | undefined;
   try {
     const resolved = await resolveGameRoll({
@@ -114,6 +116,7 @@ export async function resolveAction(
       rating,
     });
     wheel = resolved.wheel;
+    journey = resolved.journey;
     reactionFaces = resolved.reaction?.faces;
     log.info("game.resolve", {
       actorId: actor?.id ?? null,
@@ -131,5 +134,9 @@ export async function resolveAction(
   }
   revalidatePath("/dashboard");
   revalidatePath("/board");
-  return { ...(wheel === undefined ? {} : { wheel }), ...(reactionFaces === undefined ? {} : { reactionFaces }) };
+  return {
+    ...(journey ? { journey } : {}),
+    ...(wheel === undefined ? {} : { wheel }),
+    ...(reactionFaces === undefined ? {} : { reactionFaces }),
+  };
 }

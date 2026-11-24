@@ -13,7 +13,7 @@ import type { IeeDecisionRow, SeasonPlayer, User } from "@/db/schema";
 import { getCurrentUser, isStaff } from "@/lib/infrastructure/auth/session";
 import { logAdminAction, logEvent } from "@/lib/infrastructure/events";
 import { log } from "@/lib/infrastructure/logger";
-import type { SeasonConfig, WheelOutcome } from "@/lib/engine";
+import type { BoardJourney, SeasonConfig, WheelOutcome } from "@/lib/engine";
 import type { DecisionChoice } from "@/lib/engine/iee/resolve/decisions";
 import { getSeasonById } from "@/lib/modules/season/repository/seasons";
 import { getSeasonPlayerById } from "@/lib/modules/season/repository/players";
@@ -39,6 +39,7 @@ import { answerReactionWindow } from "./turn";
 
 /** What answering played, when it played a turn — a reaction window's (spec §7.4). */
 export interface DecisionAnswered {
+  journey?: BoardJourney;
   /** What the landing cell's wheel produced, already persisted: the client animates it. */
   wheel?: WheelOutcome;
 }
@@ -87,7 +88,10 @@ async function loadForAnswer(decisionId: string): Promise<{ row: IeeDecisionRow;
 }
 
 /** What a turn answered through its window hands back to the screen (§7.4). */
-const played = (turn: { wheel?: WheelOutcome }): DecisionAnswered => (turn.wheel ? { wheel: turn.wheel } : {});
+const played = (turn: DecisionAnswered): DecisionAnswered => ({
+  ...(turn.journey ? { journey: turn.journey } : {}),
+  ...(turn.wheel ? { wheel: turn.wheel } : {}),
+});
 
 /**
  * The player answers their own question (§7.6). Only the player: a judge

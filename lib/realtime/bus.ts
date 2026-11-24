@@ -45,9 +45,10 @@ export interface RealtimeTransport {
   on(handler: (envelope: RealtimeEnvelope) => void): () => void;
 }
 
-type GlobalBus = typeof globalThis & { [BUS_KEY]?: EventEmitter };
+type ProcessBus = EventEmitter & { sequence?: number; transport?: RealtimeTransport | null };
+type GlobalBus = typeof globalThis & { [BUS_KEY]?: ProcessBus };
 
-function bus(): EventEmitter {
+function bus(): ProcessBus {
   const g = globalThis as GlobalBus;
   if (!g[BUS_KEY]) {
     const emitter = new EventEmitter();
@@ -58,25 +59,22 @@ function bus(): EventEmitter {
   return g[BUS_KEY]!;
 }
 
-let seqCounter = 0;
-let transport: RealtimeTransport | null = null;
-
 /** Override the fan-out transport (tests, future Redis adapter). */
 export function setRealtimeTransport(next: RealtimeTransport | null): void {
-  transport = next;
+  bus().transport = next;
 }
 
 /** Last stamped sequence — lets diagnostics and tests assert ordering. */
 export function lastRealtimeSeq(): number {
-  return seqCounter;
+  return bus().sequence ?? 0;
 }
 
 /** Called once by the socket server to forward envelopes into rooms. */
 export function subscribeRealtime(
   handler: (envelope: RealtimeEnvelope) => void,
 ): () => void {
-  if (transport) return transport.on(handler);
   const b = bus();
+  if (b.transport) return b.transport.on(handler);
   b.on(ENVELOPE, handler);
   return () => {
     b.off(ENVELOPE, handler);
@@ -90,17 +88,20 @@ export function publish<E extends RealtimeServerEvent>(
   payload: RealtimeEventMap[E],
 ): void {
   try {
-    seqCounter += 1;
-    const seq = seqCounter;
+    // The custom server and Next's bundled server actions can import separate
+    // module instances in this process. They publish into the same stream.
+    const b = bus();
+    const seq = (b.sequence ?? 0) + 1;
+    b.sequence = seq;
     // Stamp a copy so concurrent subscribers never share a mutated object
     // and the caller's literal keeps its identity for tests.
     const stamped = { ...payload, seq };
     const envelope = { room, event, payload: stamped, seq } as RealtimeEnvelope<E>;
-    if (transport) {
-      transport.emit(envelope);
+    if (b.transport) {
+      b.transport.emit(envelope);
       return;
     }
-    bus().emit(ENVELOPE, envelope);
+    b.emit(ENVELOPE, envelope);
   } catch (error) {
     // The announcement failed — the underlying write already succeeded.
     log.warn("realtime.publish.failed", {

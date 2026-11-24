@@ -21,6 +21,8 @@ vi.mock("@/lib/modules/season/repository/seasons", () => seasonsRepo);
 
 const eventsInfra = vi.hoisted(() => ({ logAdminAction: vi.fn(), logEvent: vi.fn() }));
 vi.mock("@/lib/infrastructure/events", () => eventsInfra);
+const bus = vi.hoisted(() => ({ publish: vi.fn() }));
+vi.mock("@/lib/realtime/bus", () => bus);
 
 const notifications = vi.hoisted(() => ({ notifyUser: vi.fn() }));
 vi.mock("@/lib/modules/notifications/service", () => notifications);
@@ -76,6 +78,7 @@ beforeEach(() => {
   seasonsRepo.getSeasonById.mockResolvedValue(season());
   eventsInfra.logAdminAction.mockReset();
   eventsInfra.logEvent.mockReset();
+  bus.publish.mockReset();
   notifications.notifyUser.mockReset();
   notifications.notifyUser.mockResolvedValue(undefined);
   logger.log.info.mockClear();
@@ -172,6 +175,18 @@ describe("adminRemovePlayer", () => {
 });
 
 describe("adminAdjustPlayer", () => {
+  it("invalidates the public position only after the staff correction is persisted and audited", async () => {
+    playerRepo.getSeasonPlayerById.mockResolvedValue(seasonPlayer());
+    const input = { seasonPlayerId: "sp-1", position: 12, reason: "staff note" };
+    await adminAdjustPlayer(input);
+    expect(bus.publish).toHaveBeenCalledWith("season:season-1", "board:sync", { seasonId: "season-1", seasonPlayerId: "sp-1" });
+    expect(bus.publish).toHaveBeenCalledTimes(1);
+    expect(eventsInfra.logAdminAction.mock.invocationCallOrder[0]).toBeLessThan(bus.publish.mock.invocationCallOrder[0]);
+    eventsInfra.logAdminAction.mockRejectedValueOnce(new Error("audit write failed"));
+    await expect(adminAdjustPlayer(input)).rejects.toThrow("audit write failed");
+    expect(bus.publish).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects an unknown season player", async () => {
     playerRepo.getSeasonPlayerById.mockResolvedValue(null);
     await expect(

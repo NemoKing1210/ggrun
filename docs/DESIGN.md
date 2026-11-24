@@ -389,6 +389,12 @@ entry does.
 
 Cells `w-8 h-8 border [clip-path:polygon(4px_0,…)]` with `typeBg` (`bonus emerald`, `penalty red`, `teleport violet`, `event sky`, `start zinc-600 border-amber`). Strip bar `h-2 flex clip 3px`.
 
+The adventure view opens on a numbered route laid over one landscape at a time. Each sector has up to six keyboard-accessible stops. The terrain, route line, markers and travelling token share the coordinate system of the artwork. Keep the road clear under the plates. Occupants sit above a stop, and a placed object has its own marker. The sector picker covers the whole course. Inspecting a cell takes precedence over following a traveller.
+
+The host selects the setting in season settings under Board. The expedition has a pass, quarry, reed marsh and lock gates. The fantasy setting has an ancient grove, a dwarven forge, a moonlit mire and a citadel. Automatic selection follows the configured game's mandatory categories. A secondary fantasy tag under a different primary genre does not select a fantasy world. A hand-curated season can pick either setting. Theme only changes scenery and landmark names.
+
+Only a committed journey moves a token. Walks follow the numbered stops, including reverse movement and loops. A teleport or push can change position immediately. An interrupted move, protected landing and private prize take their feedback from the server. Reduced motion and the skip control show the result immediately. [Implementation plan and art direction](./ADVENTURE_MAP_PLAN.md)
+
 ### Stat
 
 `StatTile` / `hud-card` with `font-display` value, `text-dim` label.

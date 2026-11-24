@@ -604,7 +604,7 @@ describe("updateSeasonSettings", () => {
   it("carries the stored iee pool over when the payload omits it", async () => {
     const storedIee = { enabled: true, inventorySize: 9 };
     seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "active" }));
-    dbFake.selectResults.push([{ status: "active", config: { iee: storedIee } }], []);
+    dbFake.selectResults.push([{ status: "active", config: { iee: storedIee, board: { visualTheme: "fantasy" } } }], []);
 
     await updateSeasonSettings({ seasonId: SEASON_ID, config: { dice: { sides: 8 } } });
 
@@ -612,6 +612,7 @@ describe("updateSeasonSettings", () => {
     const config = patch.config as { dice: { sides: number }; iee: unknown };
     expect(config.dice.sides).toBe(8);
     expect(config.iee).toMatchObject(storedIee);
+    expect(config).toMatchObject({ board: { visualTheme: "fantasy" } });
     expect(patch).not.toHaveProperty("rulesMd");
     expect(eventsInfra.logAdminAction).toHaveBeenCalledWith(
       expect.objectContaining({

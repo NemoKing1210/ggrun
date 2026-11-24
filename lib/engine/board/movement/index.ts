@@ -111,7 +111,7 @@ export function diceResultOfSum(sum: number, count: number, sides: number, rules
   return { result, direction };
 }
 
-export function resolveMovement(input: MovementInput): MovementResult {
+export function resolveMovement(input: MovementInput): MovementResult & { signedSteps: number } {
   const { config, outcome, balancePoints, streakPass, streakDrop, rng } = input;
   const balanceUsable = config.points.bonusAddsToRollOnPass && balancePoints > 0;
   const { count: diceCount, sides: diceSides } = modifiedDice(
@@ -133,6 +133,7 @@ export function resolveMovement(input: MovementInput): MovementResult {
   const newPosition = normalizePosition(input.currentPosition + signedStep, config.board);
   const newBalancePoints = balanceUsable && config.points.resetBalanceAfterUse ? 0 : balancePoints;
   return {
+    signedSteps: signedStep,
     diceResults: [...faces],
     newPosition,
     newBalancePoints,
@@ -154,7 +155,7 @@ export function applyMovementModifiers(
   board: SeasonConfig["board"],
   /** Where the player stood before this turn — the floor a modifier may not cross. */
   fromPosition: number,
-): MovementResult {
+): MovementResult & { positionAdjustment: number } {
   // A step modifier may shrink a move to nothing. It may never reverse one.
   //
   // The clamp used to be `Math.max(0, …)` on the absolute position, which only
@@ -179,6 +180,8 @@ export function applyMovementModifiers(
   const target = modifiers.forcedPosition ?? settled;
   return {
     ...result,
+    // Preserve full laps when the turn applies a step modifier at the normalized destination.
+    positionAdjustment: target - result.newPosition,
     newPosition: normalizePosition(target, board),
     newBalancePoints: Math.max(
       0,

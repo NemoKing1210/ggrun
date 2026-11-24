@@ -12,6 +12,7 @@ the files that tooling and conventions expect there: [`README.md`](../README.md)
 | --- | --- |
 | [`DEVELOPMENT.md`](./DEVELOPMENT.md) | Architecture, layers, commands, code conventions, testing, releases |
 | [`DESIGN.md`](./DESIGN.md) | The HUD design system — **read before writing any UI** |
+| [`ADVENTURE_MAP_PLAN.md`](./ADVENTURE_MAP_PLAN.md) | Adventure map art direction, movement playback, delivery stages and acceptance checks |
 | [`DEPLOYMENT.md`](./DEPLOYMENT.md) | Docker Compose & manual production deployment, env reference, troubleshooting |
 | [`RUNBOOK.md`](./RUNBOOK.md) | Step-by-step host guide for event day |
 | [`ITEMS_EFFECTS_EVENTS.md`](./ITEMS_EFFECTS_EVENTS.md) | Items / effects / events: concept, contracts, decisions |

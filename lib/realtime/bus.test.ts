@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { publish, setRealtimeTransport, subscribeRealtime, type RealtimeEnvelope } from "./bus";
 import { CHAT_ROOM } from "./protocol";
@@ -56,6 +56,23 @@ describe("realtime bus", () => {
 });
 
 describe("sequence numbers", () => {
+  it("continues the shared publisher sequence across server module reloads", async () => {
+    const seen: number[] = [];
+    const stop = subscribeRealtime((e) => seen.push(e.seq));
+    try {
+      const hint = { userId: "u", username: "u", displayName: null };
+      publish(CHAT_ROOM, "chat:typing", hint);
+      vi.resetModules();
+      const reloaded = await import("./bus");
+      reloaded.publish(CHAT_ROOM, "chat:typing", hint);
+      publish(CHAT_ROOM, "chat:typing", hint);
+      expect(seen).toEqual([seen[0], seen[0] + 1, seen[0] + 2]);
+      expect(reloaded.lastRealtimeSeq()).toBe(seen[2]);
+    } finally {
+      stop();
+    }
+  });
+
   it("stamps every payload with a monotonic sequence", () => {
     const seen: RealtimeEnvelope[] = [];
     const stop = subscribeRealtime((e) => seen.push(e));

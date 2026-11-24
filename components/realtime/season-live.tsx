@@ -107,6 +107,9 @@ export function useSeasonLive(
     if (matchRef.current && !matchRef.current(payload)) return;
     scheduleRef.current();
   });
+  useRealtimeEvent(seasonId ? seasonRoom(seasonId) : null, "board:sync", (payload) => {
+    if (payload.seasonId === seasonId) scheduleRef.current();
+  });
 
   // Reconnect: events written while offline never arrive over the socket.
   const lastConnectSeen = useRef(connects);

@@ -41,6 +41,10 @@ function configOf(fd: FormData): Config {
 }
 
 describe("parseSeasonSettingsForm", () => {
+  it("submits an explicit setting and preserves an older client's omission", () => {
+    expect(configOf(structured({ board_visualTheme: "fantasy" })).board.visualTheme).toBe("fantasy");
+    expect(configOf(structured()).board).not.toHaveProperty("visualTheme");
+  });
   it("builds the full default config from explicit or absent structured fields", () => {
     const { config, rulesMd } = parseSeasonSettingsForm(structured());
     expect(rulesMd).toBeUndefined();

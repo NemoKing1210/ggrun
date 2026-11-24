@@ -30,14 +30,6 @@ vi.mock("@/components/ui/toast", () => ({
   useActionToast: () => undefined,
 }));
 
-vi.mock("@/components/dice/Dice3D", () => ({
-  DiceCube: ({ value }: { value: number }) => <span data-dice>{value}</span>,
-}));
-
-vi.mock("@/components/game/WheelOverlay", () => ({
-  WheelOverlay: () => null,
-}));
-
 const game = (over: Partial<GameSummary> = {}): GameSummary => ({
   title: "Doom",
   platform: "PC",

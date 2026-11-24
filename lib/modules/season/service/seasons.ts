@@ -280,6 +280,8 @@ export async function updateSeasonSettings(input: {
   const rawInput = input.config as Record<string, unknown> | null;
   const ieeOmitted =
     typeof rawInput !== "object" || rawInput === null || !("iee" in rawInput);
+  const rawBoard = rawInput?.board;
+  const themeOmitted = !rawBoard || typeof rawBoard !== "object" || !("visualTheme" in rawBoard);
   const catalogSave = await db.transaction(async (tx): Promise<CatalogSave | null> => {
     const [before] = await tx
       .select({ status: seasons.status, config: seasons.config })
@@ -287,9 +289,12 @@ export async function updateSeasonSettings(input: {
       .where(eq(seasons.id, input.seasonId))
       .limit(1);
 
-    if (ieeOmitted && before) {
+    if ((ieeOmitted || themeOmitted) && before) {
       const prev = SeasonConfigSchema.safeParse(before.config);
-      if (prev.success) config = { ...config, iee: prev.data.iee };
+      if (prev.success) {
+        if (ieeOmitted) config = { ...config, iee: prev.data.iee };
+        if (themeOmitted) config = { ...config, board: { ...config.board, visualTheme: prev.data.board.visualTheme } };
+      }
     }
 
     await tx.update(seasons).set({ config, ...(input.rulesMd !== undefined ? { rulesMd: input.rulesMd } : {}) }).where(eq(seasons.id, input.seasonId));

@@ -13,6 +13,7 @@ export const DEFAULT_SEASON_CONFIG: SeasonConfig = {
     resetBalanceAfterUse: true,
   },
   board: {
+    visualTheme: "auto",
     size: 40,
     loop: false,
     bonusCount: 4,

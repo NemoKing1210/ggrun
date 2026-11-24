@@ -63,6 +63,14 @@ afterEach(() => {
 });
 
 describe("BoardLiveRefresh", () => {
+  it("refreshes the season snapshot for a correction without a gameplay event", () => {
+    renderRefresh();
+    act(() => {
+      rt.fire("season:s1", "board:sync", { seasonId: "s1", seasonPlayerId: "p" });
+      vi.advanceTimersByTime(SEASON_LIVE_DEBOUNCE_MS);
+    });
+    expect(refresh.fn).toHaveBeenCalledTimes(1);
+  });
   it("stays silent until a board event arrives", () => {
     const { container } = renderRefresh();
     expect(container.firstChild).toBeNull();

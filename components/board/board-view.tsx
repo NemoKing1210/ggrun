@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import Link from "next/link";
@@ -8,14 +8,10 @@ import {
   ArrowLeftIcon,
   ArrowPathIcon,
   ArrowRightIcon,
-  ArrowsRightLeftIcon,
   Bars3Icon,
-  BoltIcon,
   CheckCircleIcon,
   ClockIcon,
-  FireIcon,
-  FlagIcon,
-  GiftIcon,
+  MapIcon,
   MapPinIcon,
   PuzzlePieceIcon,
   QueueListIcon,
@@ -30,7 +26,11 @@ import {
 
 import type { BoardCell, GameRoll, SeasonPlayer } from "@/db/schema";
 
+import { AdventureMap, type AdventureMapProps } from "./adventure/AdventureMap";
+import { useBoardJourneys } from "./adventure/use-board-journeys";
 import { CELL_THEME } from "./cell-theme";
+import { CellTypeIcon } from "./CellTypeIcon";
+export { CellTypeIcon } from "./CellTypeIcon";
 import { Modal } from "@/components/ui/Modal";
 import { format } from "@/lib/i18n/format";
 import { useI18n } from "@/lib/i18n/client";
@@ -42,8 +42,10 @@ import { EffectBadges } from "@/components/iee/EffectBadges";
 import { IeeArtTile } from "@/components/iee/IeeArtTile";
 import { IeeIcon } from "@/components/iee/IeeIcon";
 import type { BoardObjectView, EffectBadge } from "@/lib/engine";
+import { getCellEffect } from "@/lib/engine/board/cell-effects/registry";
 
 export type BoardPlayer = {
+  seasonPlayerId: string;
   username: string;
   displayName: string | null;
   avatarUrl: string | null;
@@ -83,7 +85,7 @@ export type BoardStats = {
   rerolls: number;
 };
 
-type ViewMode = "grid" | "linear";
+type ViewMode = "adventure" | "grid" | "linear";
 const VIEW_STORAGE_KEY = "ggrun.board.viewMode";
 
 function formatDuration(ms: number, units: Record<"d" | "h" | "m" | "s", string>) {
@@ -288,34 +290,6 @@ function StatTile({
   );
 }
 
-export function CellTypeIcon({
-  type,
-  className,
-}: {
-  type: BoardCell["cellType"];
-  className?: string;
-}) {
-  const cls = className ?? "size-3.5";
-  switch (type) {
-    case "start":
-      return <FlagIcon className={cls} aria-hidden />;
-    case "finish":
-      return <TrophyIcon className={cls} aria-hidden />;
-    case "penalty":
-      return <FireIcon className={cls} aria-hidden />;
-    case "bonus":
-      return <GiftIcon className={cls} aria-hidden />;
-    case "teleport":
-      return <ArrowsRightLeftIcon className={cls} aria-hidden />;
-    case "event":
-      return <BoltIcon className={cls} aria-hidden />;
-    case "custom":
-      return <PuzzlePieceIcon className={cls} aria-hidden />;
-    default:
-      return <SignalIcon className={cls + " opacity-40"} aria-hidden />;
-  }
-}
-
 function CellWatermark({ type }: { type: BoardCell["cellType"] }) {
   if (type === "normal") return null;
   return (
@@ -325,21 +299,26 @@ function CellWatermark({ type }: { type: BoardCell["cellType"] }) {
   );
 }
 
-function MicroEffectBadge({ cell }: { cell: BoardCell }) {
+function cellRule(cell: BoardCell) {
   const cfg = (cell.config ?? {}) as Record<string, unknown>;
+  const key = typeof cfg.effectKey === "string" ? cfg.effectKey : cell.cellType;
+  const numeric = key === "penalty" || key === "bonus"
+    ? getCellEffect(key)({ cell: { ...cell, config: cfg }, landingPosition: cell.position, balancePoints: 0 })
+    : null;
+  return { cfg, key, points: typeof cfg.amount === "number" ? numeric?.balanceDelta : undefined, steps: numeric?.steps };
+}
+
+function MicroEffectBadge({ cell }: { cell: BoardCell }) {
+  const { cfg, key, points } = cellRule(cell);
   let text: string | null = null;
   let tone = "text-dim border-dim/30 bg-background/60";
-  if (
-    (cell.cellType === "penalty" || cell.cellType === "bonus") &&
-    typeof cfg.amount === "number"
-  ) {
-    const n = cfg.amount as number;
-    text = n > 0 ? `+${n}` : `${n}`;
+  if (points !== undefined) {
+    text = points > 0 ? `+${points}` : String(points);
     tone =
-      cell.cellType === "bonus"
+      key === "bonus"
         ? "text-emerald-300 border-emerald-600/40 bg-emerald-950/40"
         : "text-red-300 border-red-600/40 bg-red-950/40";
-  } else if (cell.cellType === "teleport" && typeof cfg.target === "number") {
+  } else if (key === "teleport" && typeof cfg.target === "number") {
     text = `→ ${cfg.target}`;
     tone = "text-violet-300 border-violet-500/40 bg-violet-950/40";
   } else if (cell.cellType === "event") {
@@ -379,16 +358,56 @@ function ObjectMarker({ object, className = "size-5" }: { object: BoardObjectVie
   );
 }
 
+const BoardClock = createContext<number | null>(null);
+
+function BoardTimes({ children }: { children: ReactNode }) {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return <BoardClock.Provider value={now}>{children}</BoardClock.Provider>;
+}
+
+function UptimeTile({ seasonStartedAt }: { seasonStartedAt: string | null }) {
+  const { t } = useI18n();
+  const now = useContext(BoardClock);
+  const uptime =
+    now !== null && seasonStartedAt
+      ? formatDuration(now - new Date(seasonStartedAt).getTime(), t.board.units)
+      : "—";
+  return <StatTile label={t.board.stats.uptime} value={uptime} accent icon={ClockIcon} />;
+}
+
+function RollAge({ rolledAt }: { rolledAt: string }) {
+  const { t } = useI18n();
+  const now = useContext(BoardClock);
+  return now === null ? null : format(t.board.live.since, {
+    time: formatDuration(now - new Date(rolledAt).getTime(), t.board.units),
+  });
+}
+
 export function BoardView({
   cells,
   players,
   rolls,
   stats,
   seasonStartedAt,
+  seasonId,
+  theme,
+  loop,
+  focusPlayerId,
+  initialPosition,
   objects = [],
 }: {
   cells: BoardCell[];
   players: BoardPlayer[];
+  seasonId: string;
+  loop: boolean;
+  theme: AdventureMapProps["theme"];
+  focusPlayerId?: string;
+  initialPosition?: number;
   rolls: BoardRoll[];
   stats: BoardStats;
   seasonStartedAt: string | null;
@@ -396,9 +415,22 @@ export function BoardView({
   objects?: BoardObjectView[];
 }) {
   const { t, locale } = useI18n();
-  const [mode, setMode] = useState<ViewMode>("grid");
+  const [mode, setMode] = useState<ViewMode>("adventure");
   const [selectedPos, setSelectedPos] = useState<number | null>(null);
-  const [now, setNow] = useState<number | null>(null);
+  const { journey, positions, complete } = useBoardJourneys({ seasonId, players, enabled: mode === "adventure" });
+  const adventurePlayers = useMemo(() => players.map((p) => ({
+    ...p, position: positions.get(p.seasonPlayerId) ?? p.position,
+  })), [players, positions]);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const selectCell = (position: number) => {
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelectedPos(position);
+  };
+  const closeCell = () => {
+    setSelectedPos(null);
+    openerRef.current?.focus({ preventScroll: true });
+  };
+  const legacyBoardRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [cols, setCols] = useState(6);
   /** Airborne token clones (see `FlightClone`). */
@@ -413,10 +445,15 @@ export function BoardView({
   // get a fixed-portal clone gliding from the previous rect to the new one.
   // Runs in a layout effect so destination ghosts apply before paint.
   useIsomorphicLayoutEffect(() => {
+    if (mode === "adventure") {
+      prevPosRef.current = null;
+      lastRectsRef.current.clear();
+      return;
+    }
     const prev = prevPosRef.current;
     prevPosRef.current = new Map(players.map((p) => [p.username, p.position]));
     const fresh = new Map<string, DOMRect>();
-    for (const el of document.querySelectorAll("[data-token]")) {
+    for (const el of legacyBoardRef.current?.querySelectorAll("[data-token]") ?? []) {
       const name = el.getAttribute("data-token");
       if (name) fresh.set(name, el.getBoundingClientRect());
     }
@@ -442,18 +479,15 @@ export function BoardView({
       if (movers.length > 0) setFlights(movers);
     }
     lastRectsRef.current = fresh;
-  }, [players]);
+  }, [players, mode]);
 
   useEffect(() => {
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    const saved = window.localStorage.getItem(VIEW_STORAGE_KEY);
-    if (saved === "grid" || saved === "linear") setMode(saved);
-  }, []);
+    if (initialPosition !== undefined) return;
+    try {
+      const saved = window.localStorage.getItem(VIEW_STORAGE_KEY);
+      if (saved === "grid" || saved === "linear" || saved === "adventure") setMode(saved);
+    } catch { /* Storage is optional in private browsing. */ }
+  }, [initialPosition]);
 
   useEffect(() => {
     const el = gridRef.current;
@@ -470,17 +504,8 @@ export function BoardView({
 
   const changeMode = (next: ViewMode) => {
     setMode(next);
-    window.localStorage.setItem(VIEW_STORAGE_KEY, next);
+    try { window.localStorage.setItem(VIEW_STORAGE_KEY, next); } catch { /* In-memory choice remains usable. */ }
   };
-
-  useEffect(() => {
-    if (selectedPos === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelectedPos(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectedPos]);
 
   const byPosition = useMemo(() => {
     const acc: Record<number, BoardPlayer[]> = {};
@@ -525,14 +550,259 @@ export function BoardView({
     setSelectedPos(cells[nextIndex].position);
   };
 
-  const uptime =
-    now !== null && seasonStartedAt
-      ? formatDuration(now - new Date(seasonStartedAt).getTime(), t.board.units)
-      : "—";
-
   return (
     <MotionConfig reducedMotion="user">
+      <BoardTimes>
       <div className="flex flex-col gap-6">
+        {/* Toolbar */}
+        <div id="adventure-map" className="flex scroll-mt-20 flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1 border border-[#3d3d34] bg-raised p-1 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
+            {([
+              ["adventure", MapIcon], ["grid", Squares2X2Icon], ["linear", QueueListIcon],
+            ] as const).map(([value, Icon]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => changeMode(value)}
+                aria-pressed={mode === value}
+                className={`inline-flex min-h-10 items-center gap-1.5 px-2.5 font-display text-xs uppercase tracking-wider transition-colors [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] sm:px-3 ${mode === value ? "bg-amber text-black" : "text-dim hover:bg-white/5 hover:text-foreground"}`}
+              >
+                <Icon className="size-4 shrink-0" aria-hidden />
+                {t.board.view[value]}
+              </button>
+            ))}
+          </div>
+          <span className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-dim">
+            <span
+              className="hidden size-1 bg-amber sm:inline-block [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]"
+              aria-hidden
+            />
+            {t.board.view.hint}
+          </span>
+        </div>
+
+        {/* Board */}
+        {mode === "adventure" ? (
+          <AdventureMap
+            cells={cells}
+            players={adventurePlayers}
+            loop={loop}
+            theme={theme}
+            objects={objects}
+            focusPlayerId={focusPlayerId}
+            initialPosition={initialPosition}
+            journey={journey}
+            onJourneyComplete={complete}
+            onSelectCell={selectCell}
+          />
+        ) : (
+        <div ref={legacyBoardRef} className="hud-card overflow-hidden bg-[#121210] p-2 sm:p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#2a2a22] pb-2">
+            <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+              {"// TRACK MAP "}
+              <span className="text-amber">[{String(cells.length).padStart(2, "0")} CELLS]</span>
+            </span>
+            <span className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-dim">
+              <span className="flex items-center gap-1">
+                <Bars3Icon className="size-3" aria-hidden /> {cols} cols
+              </span>
+              <span className="hidden h-3 w-px bg-dim/30 sm:block" aria-hidden />
+              <span className="hidden sm:inline">click cell for intel</span>
+            </span>
+          </div>
+
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={mode}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+            >
+              {mode === "grid" ? (
+                <div ref={gridRef} className="w-full">
+                  <div className="flex flex-col gap-2 sm:gap-2.5">
+                    {rows.map((row, ri) => (
+                      <ol
+                        key={ri}
+                        className={`flex gap-2 sm:gap-2.5 ${ri % 2 === 1 ? "flex-row-reverse" : ""}`}
+                      >
+                        {row.map((cell, ci) => {
+                          const theme = CELL_THEME[cell.cellType];
+                          const here = byPosition[cell.position] ?? [];
+                          const isSpecial = cell.cellType !== "normal";
+                          return (
+                            <motion.li
+                              key={cell.id}
+                              className="min-w-0 flex-1"
+                              initial={{ opacity: 0, scale: 0.96 }}
+                              animate={{ opacity: 1, scale: 1 }}
+                              transition={{
+                                duration: 0.18,
+                                ease: "easeOut",
+                                delay: Math.min(ri * 0.03 + ci * 0.012, 0.28),
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => selectCell(cell.position)}
+                                className={`group relative flex aspect-square w-full flex-col justify-between overflow-hidden border p-2 text-left transition-all hover:-translate-y-0.5 hover:brightness-[1.12] hover:shadow-[0_4px_12px_rgba(0,0,0,0.4)] [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] ${theme.box} ${here.length > 0 ? "!border-amber/70" : cell.cellType === "start" || cell.cellType === "finish" ? "ring-1 ring-amber/30" : ""}`}
+                              >
+                                <CellWatermark type={cell.cellType} />
+                                {here.length > 0 ? (
+                                  <motion.span
+                                    key={here
+                                      .map((p) => p.username)
+                                      .sort()
+                                      .join(",")}
+                                    initial={{ opacity: 0 }}
+                                    animate={{ opacity: 1 }}
+                                    transition={{ duration: 0.4, ease: "easeOut" }}
+                                    className="pointer-events-none absolute inset-0 bg-amber/[0.08] shadow-[inset_0_0_18px_rgba(242,169,0,0.25)]"
+                                    aria-hidden
+                                  />
+                                ) : null}
+                                {/* top */}
+                                <span className="relative flex items-start justify-between gap-1">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest ${isSpecial ? "text-foreground/90" : "text-dim"}`}
+                                  >
+                                    <CellTypeIcon
+                                      type={cell.cellType}
+                                      className="size-3.5 opacity-80"
+                                    />
+                                    <span className="hidden truncate sm:inline">
+                                      {cell.label ?? t.core.cellTypes[cell.cellType]}
+                                    </span>
+                                    <span className="truncate sm:hidden">
+                                      {(cell.label ?? t.core.cellTypes[cell.cellType]).slice(0, 3)}
+                                    </span>
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-1">
+                                    {objectAt[cell.position] ? <ObjectMarker object={objectAt[cell.position]!} /> : null}
+                                    {here.length > 0 ? (
+                                      <motion.span
+                                        key={here.length}
+                                        initial={{ scale: 0.6, opacity: 0 }}
+                                        animate={{ scale: 1, opacity: 1 }}
+                                        transition={{ duration: 0.18, ease: "easeOut" }}
+                                        className="inline-flex items-center gap-1 border border-amber/60 bg-amber/15 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]"
+                                      >
+                                        <UserGroupIcon className="size-3" aria-hidden />
+                                        {here.length}
+                                      </motion.span>
+                                    ) : null}
+                                    {isSpecial ? (
+                                      <span
+                                        className={`size-1.5 shrink-0 ${theme.dot} [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]`}
+                                        aria-hidden
+                                      />
+                                    ) : null}
+                                  </span>
+                                </span>
+
+                                {/* micro badge centered if special */}
+                                <span className="pointer-events-none absolute left-1/2 top-[46%] hidden -translate-x-1/2 -translate-y-1/2 sm:inline-flex">
+                                  {isSpecial ? <MicroEffectBadge cell={cell} /> : null}
+                                </span>
+
+                                {/* position */}
+                                <span className="relative flex items-end justify-between gap-1">
+                                  {here.length > 0 ? (
+                                    <span className="absolute -bottom-0.5 -left-0.5">
+                                      <CellAvatarStack occupants={here} ghosts={flying} />
+                                    </span>
+                                  ) : (
+                                    <span />
+                                  )}
+                                  <span
+                                    className={`ammo-counter ml-auto text-xl leading-none tracking-tight sm:text-2xl${here.length > 0 ? " text-amber" : ""}`}
+                                  >
+                                    {String(cell.position).padStart(2, "0")}
+                                  </span>
+                                </span>
+
+                                {/* hover corner */}
+                                <span
+                                  className="pointer-events-none absolute right-0 top-0 size-3 border-r border-t border-amber/0 transition-colors group-hover:border-amber/50"
+                                  aria-hidden
+                                />
+                              </button>
+                            </motion.li>
+                          );
+                        })}
+                      </ol>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <ol className="flex flex-col gap-1.5">
+                  {cells.map((cell, li) => {
+                    const theme = CELL_THEME[cell.cellType];
+                    const here = byPosition[cell.position] ?? [];
+                    const isSpecial = cell.cellType !== "normal";
+                    return (
+                      <motion.li
+                        key={cell.id}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{
+                          duration: 0.16,
+                          ease: "easeOut",
+                          delay: Math.min(li * 0.02, 0.3),
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => selectCell(cell.position)}
+                          className={`group relative flex w-full items-center gap-3 border bg-raised px-3 py-2.5 text-left transition-all hover:brightness-[1.08] [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${theme.box} border-l-4 ${here.length > 0 ? "!border-amber/60" : isSpecial ? "" : "border-l-dim/30"}`}
+                        >
+                          <span className="ammo-counter w-10 shrink-0 text-right font-display text-xl leading-none text-foreground/90">
+                            {String(cell.position).padStart(2, "0")}
+                          </span>
+                          <span className="hidden size-8 shrink-0 items-center justify-center border border-dim/20 bg-background/40 sm:inline-flex [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
+                            <CellTypeIcon
+                              type={cell.cellType}
+                              className={`size-4 ${isSpecial ? "" : "opacity-40"}`}
+                            />
+                          </span>
+                          <span
+                            className={`inline-block size-2 shrink-0 sm:hidden ${theme.dot} [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]`}
+                            aria-hidden
+                          />
+                          <span className="hidden w-28 shrink-0 font-mono text-[10px] uppercase tracking-widest text-dim sm:block">
+                            {t.core.cellTypes[cell.cellType]}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-sm">
+                            {cell.label ?? t.core.cellTypes[cell.cellType]}
+                          </span>
+                          {isSpecial ? <MicroEffectBadge cell={cell} /> : null}
+                          {objectAt[cell.position] ? <ObjectMarker object={objectAt[cell.position]!} className="size-6" /> : null}
+                          {here.length > 0 ? (
+                            <CellAvatarStack occupants={here} ghosts={flying} />
+                          ) : null}
+                          <ArrowRightIcon
+                            className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-60"
+                            aria-hidden
+                          />
+                        </button>
+                      </motion.li>
+                    );
+                  })}
+                </ol>
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          <div className="mt-3 h-1.5 w-full overflow-hidden border border-[#2a2a22] bg-[#1a1a14] [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
+            <div
+              className="h-full w-full bg-[repeating-linear-gradient(90deg,rgba(242,169,0,0.18)_0_18px,transparent_18px_28px)] opacity-60"
+              aria-hidden
+            />
+          </div>
+        </div>
+        )}
+
         {/* Event status */}
         <section aria-label={t.board.stats.title}>
           <motion.div
@@ -541,7 +811,7 @@ export function BoardView({
             initial="hidden"
             animate="show"
           >
-            <StatTile label={t.board.stats.uptime} value={uptime} accent icon={ClockIcon} />
+            <UptimeTile seasonStartedAt={seasonStartedAt} />
             <StatTile
               label={t.board.stats.participants}
               value={`${activeCount}/${players.length}`}
@@ -739,14 +1009,7 @@ export function BoardView({
                                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] leading-none text-dim/70">
                                   <ClockIcon className="size-3 shrink-0" aria-hidden />
                                   <span>
-                                    {now !== null
-                                      ? format(t.board.live.since, {
-                                          time: formatDuration(
-                                            now - new Date(roll.rolledAt).getTime(),
-                                            t.board.units,
-                                          ),
-                                        })
-                                      : ""}
+                                    <RollAge rolledAt={roll.rolledAt} />
                                   </span>
                                   {roll.externalSource ? (
                                     <span className="border border-dim/20 bg-background/40 px-1 py-0.5 text-[9px] uppercase tracking-widest">
@@ -771,243 +1034,6 @@ export function BoardView({
           )}
         </section>
 
-        {/* Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex gap-1 rounded-none border border-[#3d3d34] bg-raised p-1 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-            <button
-              type="button"
-              onClick={() => changeMode("grid")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-display text-xs uppercase tracking-widest transition-colors [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${mode === "grid" ? "bg-amber text-black shadow-[0_0_8px_rgba(242,169,0,0.35)]" : "bg-transparent text-dim hover:bg-white/5 hover:text-foreground"}`}
-              aria-pressed={mode === "grid"}
-            >
-              <Squares2X2Icon className="size-3.5" aria-hidden />
-              {t.board.view.grid}
-            </button>
-            <button
-              type="button"
-              onClick={() => changeMode("linear")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-display text-xs uppercase tracking-widest transition-colors [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${mode === "linear" ? "bg-amber text-black shadow-[0_0_8px_rgba(242,169,0,0.35)]" : "bg-transparent text-dim hover:bg-white/5 hover:text-foreground"}`}
-              aria-pressed={mode === "linear"}
-            >
-              <QueueListIcon className="size-3.5" aria-hidden />
-              {t.board.view.linear}
-            </button>
-          </div>
-          <span className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-dim">
-            <span
-              className="hidden size-1 bg-amber sm:inline-block [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]"
-              aria-hidden
-            />
-            {t.board.view.hint}
-          </span>
-        </div>
-
-        {/* Board */}
-        <div className="hud-card overflow-hidden bg-[#121210] p-2 sm:p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#2a2a22] pb-2">
-            <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-              {"// TRACK MAP "}
-              <span className="text-amber">[{String(cells.length).padStart(2, "0")} CELLS]</span>
-            </span>
-            <span className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-dim">
-              <span className="flex items-center gap-1">
-                <Bars3Icon className="size-3" aria-hidden /> {cols} cols
-              </span>
-              <span className="hidden h-3 w-px bg-dim/30 sm:block" aria-hidden />
-              <span className="hidden sm:inline">click cell for intel</span>
-            </span>
-          </div>
-
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={mode}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.18, ease: "easeOut" }}
-            >
-              {mode === "grid" ? (
-                <div ref={gridRef} className="w-full">
-                  <div className="flex flex-col gap-2 sm:gap-2.5">
-                    {rows.map((row, ri) => (
-                      <ol
-                        key={ri}
-                        className={`flex gap-2 sm:gap-2.5 ${ri % 2 === 1 ? "flex-row-reverse" : ""}`}
-                      >
-                        {row.map((cell, ci) => {
-                          const theme = CELL_THEME[cell.cellType];
-                          const here = byPosition[cell.position] ?? [];
-                          const isSpecial = cell.cellType !== "normal";
-                          return (
-                            <motion.li
-                              key={cell.id}
-                              className="min-w-0 flex-1"
-                              initial={{ opacity: 0, scale: 0.96 }}
-                              animate={{ opacity: 1, scale: 1 }}
-                              transition={{
-                                duration: 0.18,
-                                ease: "easeOut",
-                                delay: Math.min(ri * 0.03 + ci * 0.012, 0.28),
-                              }}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setSelectedPos(cell.position)}
-                                className={`group relative flex aspect-square w-full flex-col justify-between overflow-hidden border p-2 text-left transition-all hover:-translate-y-0.5 hover:brightness-[1.12] hover:shadow-[0_4px_12px_rgba(0,0,0,0.4)] [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] ${theme.box} ${here.length > 0 ? "!border-amber/70" : cell.cellType === "start" || cell.cellType === "finish" ? "ring-1 ring-amber/30" : ""}`}
-                              >
-                                <CellWatermark type={cell.cellType} />
-                                {here.length > 0 ? (
-                                  <motion.span
-                                    key={here
-                                      .map((p) => p.username)
-                                      .sort()
-                                      .join(",")}
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    transition={{ duration: 0.4, ease: "easeOut" }}
-                                    className="pointer-events-none absolute inset-0 bg-amber/[0.08] shadow-[inset_0_0_18px_rgba(242,169,0,0.25)]"
-                                    aria-hidden
-                                  />
-                                ) : null}
-                                {/* top */}
-                                <span className="relative flex items-start justify-between gap-1">
-                                  <span
-                                    className={`inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest ${isSpecial ? "text-foreground/90" : "text-dim"}`}
-                                  >
-                                    <CellTypeIcon
-                                      type={cell.cellType}
-                                      className="size-3.5 opacity-80"
-                                    />
-                                    <span className="hidden truncate sm:inline">
-                                      {cell.label ?? t.core.cellTypes[cell.cellType]}
-                                    </span>
-                                    <span className="truncate sm:hidden">
-                                      {(cell.label ?? t.core.cellTypes[cell.cellType]).slice(0, 3)}
-                                    </span>
-                                  </span>
-                                  <span className="flex shrink-0 items-center gap-1">
-                                    {objectAt[cell.position] ? <ObjectMarker object={objectAt[cell.position]!} /> : null}
-                                    {here.length > 0 ? (
-                                      <motion.span
-                                        key={here.length}
-                                        initial={{ scale: 0.6, opacity: 0 }}
-                                        animate={{ scale: 1, opacity: 1 }}
-                                        transition={{ duration: 0.18, ease: "easeOut" }}
-                                        className="inline-flex items-center gap-1 border border-amber/60 bg-amber/15 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]"
-                                      >
-                                        <UserGroupIcon className="size-3" aria-hidden />
-                                        {here.length}
-                                      </motion.span>
-                                    ) : null}
-                                    {isSpecial ? (
-                                      <span
-                                        className={`size-1.5 shrink-0 ${theme.dot} [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]`}
-                                        aria-hidden
-                                      />
-                                    ) : null}
-                                  </span>
-                                </span>
-
-                                {/* micro badge centered if special */}
-                                <span className="pointer-events-none absolute left-1/2 top-[46%] hidden -translate-x-1/2 -translate-y-1/2 sm:inline-flex">
-                                  {isSpecial ? <MicroEffectBadge cell={cell} /> : null}
-                                </span>
-
-                                {/* position */}
-                                <span className="relative flex items-end justify-between gap-1">
-                                  {here.length > 0 ? (
-                                    <span className="absolute -bottom-0.5 -left-0.5">
-                                      <CellAvatarStack occupants={here} ghosts={flying} />
-                                    </span>
-                                  ) : (
-                                    <span />
-                                  )}
-                                  <span
-                                    className={`ammo-counter ml-auto text-xl leading-none tracking-tight sm:text-2xl${here.length > 0 ? " text-amber" : ""}`}
-                                  >
-                                    {String(cell.position).padStart(2, "0")}
-                                  </span>
-                                </span>
-
-                                {/* hover corner */}
-                                <span
-                                  className="pointer-events-none absolute right-0 top-0 size-3 border-r border-t border-amber/0 transition-colors group-hover:border-amber/50"
-                                  aria-hidden
-                                />
-                              </button>
-                            </motion.li>
-                          );
-                        })}
-                      </ol>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <ol className="flex flex-col gap-1.5">
-                  {cells.map((cell, li) => {
-                    const theme = CELL_THEME[cell.cellType];
-                    const here = byPosition[cell.position] ?? [];
-                    const isSpecial = cell.cellType !== "normal";
-                    return (
-                      <motion.li
-                        key={cell.id}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{
-                          duration: 0.16,
-                          ease: "easeOut",
-                          delay: Math.min(li * 0.02, 0.3),
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPos(cell.position)}
-                          className={`group relative flex w-full items-center gap-3 border bg-raised px-3 py-2.5 text-left transition-all hover:brightness-[1.08] [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${theme.box} border-l-4 ${here.length > 0 ? "!border-amber/60" : isSpecial ? "" : "border-l-dim/30"}`}
-                        >
-                          <span className="ammo-counter w-10 shrink-0 text-right font-display text-xl leading-none text-foreground/90">
-                            {String(cell.position).padStart(2, "0")}
-                          </span>
-                          <span className="hidden size-8 shrink-0 items-center justify-center border border-dim/20 bg-background/40 sm:inline-flex [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                            <CellTypeIcon
-                              type={cell.cellType}
-                              className={`size-4 ${isSpecial ? "" : "opacity-40"}`}
-                            />
-                          </span>
-                          <span
-                            className={`inline-block size-2 shrink-0 sm:hidden ${theme.dot} [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]`}
-                            aria-hidden
-                          />
-                          <span className="hidden w-28 shrink-0 font-mono text-[10px] uppercase tracking-widest text-dim sm:block">
-                            {t.core.cellTypes[cell.cellType]}
-                          </span>
-                          <span className="min-w-0 flex-1 truncate text-sm">
-                            {cell.label ?? t.core.cellTypes[cell.cellType]}
-                          </span>
-                          {isSpecial ? <MicroEffectBadge cell={cell} /> : null}
-                          {objectAt[cell.position] ? <ObjectMarker object={objectAt[cell.position]!} className="size-6" /> : null}
-                          {here.length > 0 ? (
-                            <CellAvatarStack occupants={here} ghosts={flying} />
-                          ) : null}
-                          <ArrowRightIcon
-                            className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-60"
-                            aria-hidden
-                          />
-                        </button>
-                      </motion.li>
-                    );
-                  })}
-                </ol>
-              )}
-            </motion.div>
-          </AnimatePresence>
-
-          <div className="mt-3 h-1.5 w-full overflow-hidden border border-[#2a2a22] bg-[#1a1a14] [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-            <div
-              className="h-full w-full bg-[repeating-linear-gradient(90deg,rgba(242,169,0,0.18)_0_18px,transparent_18px_28px)] opacity-60"
-              aria-hidden
-            />
-          </div>
-        </div>
         {/* Airborne token clones — portalled to body, see `FlightClone`. */}
         {flights.map((flight) => (
           <FlightClone
@@ -1020,7 +1046,7 @@ export function BoardView({
         {/* Cell details modal */}
         <Modal
           open={selectedPos !== null}
-          onClose={() => setSelectedPos(null)}
+          onClose={closeCell}
           labelledBy="cell-detail-modal"
         >
           <AnimatePresence mode="wait" initial={false}>
@@ -1035,16 +1061,16 @@ export function BoardView({
                 {(() => {
                   const theme = CELL_THEME[selected.cellType];
                   const here = byPosition[selected.position] ?? [];
-                  const cfg = (selected.config ?? {}) as Record<string, unknown>;
+                  const { cfg, key, points, steps } = cellRule(selected);
                   let effect = t.board.cell.noEffect;
-                  if (
-                    (selected.cellType === "penalty" || selected.cellType === "bonus") &&
-                    typeof cfg.amount === "number"
-                  ) {
-                    effect = format(t.board.cell.amount, { n: cfg.amount });
-                  } else if (selected.cellType === "teleport" && typeof cfg.target === "number") {
+                  if (points !== undefined || steps !== undefined) {
+                    const terms: string[] = [];
+                    if (points !== undefined) terms.push(format(t.board.cell.amount, { n: points }));
+                    if (steps !== undefined) terms.push(format(t.board.adventure.walk, { n: steps > 0 ? `+${steps}` : steps }));
+                    effect = terms.join(" · ");
+                  } else if (key === "teleport" && typeof cfg.target === "number") {
                     effect = format(t.board.cell.teleportTarget, { n: cfg.target });
-                  } else if (selected.cellType === "custom" && typeof cfg.effectKey === "string") {
+                  } else if (typeof cfg.effectKey === "string") {
                     effect = format(t.board.cell.effectKey, { key: cfg.effectKey });
                   }
                   const isSpecial = selected.cellType !== "normal";
@@ -1081,7 +1107,7 @@ export function BoardView({
                         </div>
                         <button
                           type="button"
-                          onClick={() => setSelectedPos(null)}
+                          onClick={closeCell}
                           className="hud-btn shrink-0 !px-2 !py-1.5"
                           aria-label="Close"
                         >
@@ -1243,6 +1269,7 @@ export function BoardView({
           </AnimatePresence>
         </Modal>
       </div>
+      </BoardTimes>
     </MotionConfig>
   );
 }

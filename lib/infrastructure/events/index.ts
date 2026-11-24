@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, count, desc, eq, gte, ilike, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
@@ -6,6 +7,7 @@ import type { AdminAuditLog } from "@/db/schema";
 import { log } from "@/lib/infrastructure/logger";
 import { publish } from "@/lib/realtime/bus";
 import { AUDIT_ROOM, seasonRoom } from "@/lib/realtime/protocol";
+import { announceRelocation } from "@/lib/realtime/journey";
 import type { FiltrableEventType } from "@/lib/engine/feed/filters";
 
 export type EventType =
@@ -84,12 +86,15 @@ export async function logEvent(entry: {
     seasonPlayerId: entry.seasonPlayerId ?? null,
     eventType: entry.eventType,
   });
+  const relocationId = entry.eventType === "moved_out_of_turn" ? randomUUID() : undefined;
   await db.insert(eventLog).values({
+    id: relocationId,
     seasonId: entry.seasonId,
     seasonPlayerId: entry.seasonPlayerId ?? null,
     eventType: entry.eventType,
     payload: entry.payload ?? {},
   });
+  if (relocationId) announceRelocation({ ...entry, id: relocationId });
   // Live mirror for `season:<id>` subscribers (board activity feeds). The
   // payload reuses the input — no re-read, so this stays correct inside the
   // caller's transaction. Best-effort: never breaks the write it announces.

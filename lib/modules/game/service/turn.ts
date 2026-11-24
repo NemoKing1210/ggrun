@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
 import {
@@ -15,9 +16,13 @@ import {
 } from "@/db/schema";
 import { getBoardCells, getMainBoard } from "@/lib/modules/season/repository/seasons";
 import { log } from "@/lib/infrastructure/logger";
+import { publish } from "@/lib/realtime/bus";
+import { announceRelocation } from "@/lib/realtime/journey";
+import { seasonRoom, userRoom } from "@/lib/realtime/protocol";
 import {
   nextRollStatus,
   playTurn,
+  type BoardJourney,
   type IeeLocaleText,
   type IeePlayerSnapshot,
   type PlayedTurn,
@@ -121,6 +126,8 @@ export interface ResolvedTurnInput {
 }
 
 export interface ResolvedTurnResult {
+  /** Present only after the move has committed. */
+  journey?: BoardJourney;
   diceResults: number[];
   fromPosition: number;
   toPosition: number;
@@ -535,8 +542,8 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
 
   // What the turn asks its players to choose (§7.6), announced once it commits.
   const decisions: DecisionNote[] = [];
-  await db.transaction(async (tx) => {
-    await tx
+  const committed = await db.transaction(async (tx) => {
+    const [claimedRoll] = await tx
       .update(gameRolls)
       .set({
         status: newStatus,
@@ -544,7 +551,10 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
         notes: t.notes,
         rating: t.rating,
       })
-      .where(eq(gameRolls.id, roll.id));
+      .where(and(eq(gameRolls.id, roll.id), inArray(gameRolls.status, ["rolled", "in_progress"])))
+      .returning({ id: gameRolls.id });
+    // Concurrent resolutions must not write (or broadcast) a second move for the same roll.
+    if (!claimedRoll) throw new GameLoopError("gameRollAlreadyResolved");
     const [move] = await tx
       .insert(moves)
       .values({
@@ -689,14 +699,17 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
     if (t.extraWrites) await t.extraWrites(tx, { moveId: move!.id });
 
     const row = (e: FeedEntry) => ({
+      id: e.eventType === "moved_out_of_turn" ? randomUUID() : undefined,
       seasonId: sp.seasonId,
       // A rival a drop moved out of turn is the subject of their own row.
       seasonPlayerId: e.seasonPlayerId ?? sp.id,
       eventType: e.eventType,
       payload: e.payload,
     });
+    const leadRows = (t.leadEvents ?? []).map(row);
+    const followingRows = [...ieeEvents, ...(t.extraEvents ?? [])].map(row);
     await tx.insert(eventLog).values([
-      ...(t.leadEvents ?? []).map(row),
+      ...leadRows,
       {
         seasonId: sp.seasonId,
         seasonPlayerId: sp.id,
@@ -721,10 +734,32 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
           cellType: landedType,
         },
       },
-      ...[...ieeEvents, ...(t.extraEvents ?? [])].map(row),
+      ...followingRows,
     ]);
+    const journey: BoardJourney = {
+      id: move!.id,
+      seasonId: sp.seasonId,
+      seasonPlayerId: sp.id,
+      outcome,
+      from: sp.position,
+      to: finalPosition,
+      dice: played.diceResults,
+      segments: played.segments,
+      cancelled: moveCancelled,
+      cellType: played.landed?.cellType ?? null,
+      landing: played.landed ? (cellAbsorbed ? "absorbed" : "applied") : "none",
+    };
+    return { journey, leadRows, followingRows };
   });
 
+  // Act only on facts a spectator may see. Both a protected and an unprotected
+  // landing get the same presentation when the season keeps the outcome private.
+  const { journey } = committed;
+  const hideLanding = config.iee.enabled && !config.iee.revealDropsInFeed && journey.landing !== "none";
+  for (const row of committed.leadRows) announceRelocation(row);
+  publish(userRoom(sp.playerId), "board:result", { journey, ...(wheel ? { wheel } : {}) });
+  publish(seasonRoom(sp.seasonId), "board:journey", hideLanding ? { ...journey, landing: "hidden" } : journey);
+  for (const row of committed.followingRows) announceRelocation(row);
   await announceDecisions(decisions);
 
   log.debug("game.resolve.completed", {
@@ -735,6 +770,7 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
   });
 
   return {
+    journey,
     diceResults: played.diceResults,
     fromPosition: sp.position,
     toPosition: finalPosition,

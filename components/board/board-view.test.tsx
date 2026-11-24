@@ -10,6 +10,9 @@ import { format } from "@/lib/i18n/format";
 
 import { BoardView, CellTypeIcon, type BoardPlayer, type BoardRoll, type BoardStats } from "./board-view";
 
+const router = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
+
 const t = getDictionary("en");
 
 const cell = (over: Partial<BoardCell> & { position: number; cellType: BoardCell["cellType"] }): BoardCell => ({
@@ -21,6 +24,7 @@ const cell = (over: Partial<BoardCell> & { position: number; cellType: BoardCell
 });
 
 const player = (over: Partial<BoardPlayer> & { username: string; position: number }): BoardPlayer => ({
+  seasonPlayerId: over.username,
   displayName: null,
   avatarUrl: null,
   lastSeenAt: null,
@@ -67,11 +71,16 @@ const renderBoard = (
     stats?: BoardStats;
     seasonStartedAt?: string | null;
     objects?: BoardObjectView[];
+    initialPosition?: number;
   } = {},
 ) =>
   render(
     <I18nProvider locale="en" t={t}>
       <BoardView
+        seasonId="s1"
+        theme="expedition"
+        loop={false}
+        initialPosition={over.initialPosition}
         cells={over.cells ?? cells}
         players={over.players ?? []}
         rolls={over.rolls ?? []}
@@ -84,6 +93,7 @@ const renderBoard = (
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.localStorage.setItem("ggrun.board.viewMode", "grid");
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   vi.stubGlobal(
     "ResizeObserver",
@@ -178,12 +188,37 @@ describe("BoardView roster", () => {
 });
 
 describe("BoardView board", () => {
-  it("renders every cell in grid mode by default", () => {
+  it("keeps the existing grid preference and renders every cell", () => {
     renderBoard();
     expect(screen.getByText("Alpha")).toBeTruthy();
     expect(screen.getByText("Beta")).toBeTruthy();
     expect(screen.getByText("Gamma")).toBeTruthy();
     expect(screen.getByText(/3 CELLS/)).toBeTruthy();
+  });
+
+  it("opens the expedition by default or when following a link to a cell", () => {
+    window.localStorage.clear();
+    renderBoard();
+    expect(screen.getByRole("button", { name: t.board.view.adventure }).getAttribute("aria-pressed")).toBe("true");
+    cleanup();
+    window.localStorage.setItem("ggrun.board.viewMode", "linear");
+    renderBoard({ initialPosition: 0 });
+    expect(screen.getByRole("button", { name: t.board.view.adventure }).getAttribute("aria-pressed")).toBe("true");
+    expect(window.localStorage.getItem("ggrun.board.viewMode")).toBe("linear");
+  });
+
+  it("opens the same cell inspector from the expedition and returns focus to the stop", async () => {
+    window.localStorage.clear();
+    const { container } = renderBoard();
+    const stop = container.querySelector<HTMLButtonElement>('[data-map-stop="1"]');
+    if (!stop) throw new Error("The penalty stop is missing from the adventure map");
+    stop.focus();
+    fireEvent.click(stop);
+    const details = await screen.findByRole("dialog");
+    expect(details.textContent).toContain(format(t.board.cell.amount, { n: -5 }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(stop);
   });
 
   it("switches to linear mode and persists the choice", async () => {
@@ -230,6 +265,13 @@ describe("BoardView cell details", () => {
     expect(screen.getByText(t.board.descriptions.penalty)).toBeTruthy();
     expect(dialog.textContent).toContain("Ada");
     expect(dialog.textContent).toContain(format(t.board.cell.amount, { n: -5 }));
+  });
+
+  it("describes the actual signed point and step changes even if the host enters a positive penalty amount", async () => {
+    renderBoard({ cells: [cell({ position: 1, cellType: "penalty", label: "Toll", config: { amount: 5, steps: 2 } })] });
+    const dialog = await openCell("Toll");
+    expect(dialog.textContent).toContain(format(t.board.cell.amount, { n: -5 }));
+    expect(dialog.textContent).toContain(format(t.board.adventure.walk, { n: -2 }));
   });
 
   it("steps to the next cell and disables the edges", async () => {

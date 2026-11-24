@@ -1,3 +1,5 @@
+import type { BoardJourney, WheelOutcome } from "@/lib/engine/types";
+
 /**
  * GGRun realtime protocol — the single contract for every live feature.
  *
@@ -51,7 +53,7 @@ export function parseSeasonRoom(room: string): string | null {
   return m ? m[1]! : null;
 }
 
-/** Private per-user room for notifications. Owner-only (see `access.ts`). */
+/** Private per-user room for notifications, decisions and confirmed turn results. */
 export function userRoom(userId: string): string {
   return `user:${userId}`;
 }
@@ -255,6 +257,9 @@ export interface RealtimeEventMap {
   "chat:typing": ChatTypingBroadcast;
   "audit:created": AuditEntryBroadcast;
   "board:event": BoardEventBroadcast;
+  "board:journey": BoardJourney & { seq?: number };
+  "board:sync": { seasonId: string; seasonPlayerId: string; seq?: number };
+  "board:result": { journey: BoardJourney; wheel?: WheelOutcome; seq?: number };
   "bots:run": BotRunBroadcast;
   "bots:activity": BotActivityBroadcast;
   "bots:log": BotLogBroadcast;

@@ -135,6 +135,13 @@ describe("playTurn — what the statuses change", () => {
     expect(turn.wheel).toBe("negative");
   });
 
+  it("distinguishes a penalty displacement from a portal on a custom cell", () => {
+    const displaced = play({ cellAt: board({ 14: { cellType: "penalty", config: { steps: 3 } } }) });
+    expect(displaced.segments.at(-1)).toEqual({ kind: "relocate", from: 14, to: 11, steps: 0 });
+    const portalled = play({ cellAt: board({ 14: { cellType: "custom", config: { effectKey: "teleport", target: 11 } } }) });
+    expect(portalled.segments.at(-1)).toEqual({ kind: "teleport", from: 14, to: 11, steps: 0 });
+  });
+
   it("an absorbed landing takes nothing and spins no wheel", () => {
     const s = statuses({ beforeCellEffect: { skipCellEffect: true } });
     const turn = play({ hooks: s.hooks, cellAt: board({ 14: { cellType: "penalty", config: { amount: 3 } } }) });
@@ -200,6 +207,10 @@ describe("playTurn — the board", () => {
     const turn = play({
       cellAt: board({ 14: { cellType: "teleport", config: { target: 39 } }, 39: { cellType: "finish", config: {} } }),
     });
+    expect(turn.segments).toEqual([
+      { kind: "walk", from: 10, to: 14, steps: 4 },
+      { kind: "teleport", from: 14, to: 39, steps: 0 },
+    ]);
     expect(turn.movedTo).toBe(14);
     expect(turn.finalPosition).toBe(39);
     expect(turn.reachedFinish).toBe(true);
@@ -340,6 +351,34 @@ describe("playTurn — objects on the way (wave D, spec §7.7)", () => {
   }
   const standing = (objects: Record<number, TurnObject>) => (position: number) => objects[position] ?? null;
 
+  it("counts complete laps in either direction and stops at the first object on the path", () => {
+    const config = { ...CONFIG, board: { ...CONFIG.board, size: 4, loop: true } };
+    expect(play({ position: 1, config }).segments).toEqual([{ kind: "walk", from: 1, to: 1, steps: 4 }]);
+    const backwards = play({ position: 1, config, turn: { outcome: "dropped", rollSeq: 1 } });
+    expect(backwards.segments).toEqual([{ kind: "walk", from: 1, to: 1, steps: -8 }]);
+    const intercepted = play({ position: 1, config, objectAt: standing({ 3: object("mine", { stop: true, push: -1 }) }) });
+    expect(intercepted.segments).toEqual([
+      { kind: "walk", from: 1, to: 3, steps: 2 },
+      { kind: "push", from: 3, to: 2, steps: 0 },
+    ]);
+    expect(intercepted.landed).toBeNull();
+  });
+
+  it("checks at most one orbit of objects for a very long move", () => {
+    const config = { ...CONFIG, board: { ...CONFIG.board, size: 5, loop: true } };
+    let lookups = 0;
+    const spring = object("spring", { extend: 100_000 });
+    const turn = play({
+      position: 1, config, objectAt: (position) => {
+        lookups += 1;
+        return position === 2 ? spring : null;
+      },
+    });
+    expect(lookups).toBe(5);
+    expect(spring.told).toHaveLength(1);
+    expect(turn.segments).toEqual([{ kind: "walk", from: 1, to: 0, steps: 100_004 }]);
+  });
+
   it("the first object on the way stops the move there: no landing, no cell hooks, no wheel", () => {
     const mine = object("mine", { stop: true });
     const s = statuses();
@@ -358,6 +397,10 @@ describe("playTurn — objects on the way (wave D, spec §7.7)", () => {
     expect(play({ objectAt: standing({ 12: object("snare", { stop: true, push: -3 }) }) }).finalPosition).toBe(9);
     expect(play({ position: 1, objectAt: standing({ 2: object("snare", { stop: true, push: -5 }) }) }).finalPosition).toBe(0);
     const pushed = play({ objectAt: standing({ 11: object("snare", { stop: true, push: 2 }) }) });
+    expect(pushed.segments).toEqual([
+      { kind: "walk", from: 10, to: 11, steps: 1 },
+      { kind: "push", from: 11, to: 13, steps: 0 },
+    ]);
     expect(pushed.finalPosition).toBe(13);
     // A push is no walk: nothing on its way acts, and no cell fires where it ends.
     expect(pushed.landed).toBeNull();
@@ -409,6 +452,7 @@ describe("playTurn — objects on the way (wave D, spec §7.7)", () => {
   it("a cancelled move walks nowhere", () => {
     const mine = object("mine", { stop: true });
     const turn = play({ hooks: statuses({ afterMovement: { cancelMove: true } }).hooks, objectAt: standing({ 11: mine }) });
+    expect(turn.segments).toEqual([]);
     expect(turn.objects).toEqual([]);
     expect(mine.told).toEqual([]);
     expect(turn.finalPosition).toBe(10);
@@ -465,7 +509,7 @@ describe("walkPath — the move's walk (wave D, spec §7.7)", () => {
   });
 
   it("no objects, no move or a cancelled move: the walk ends where the move does", () => {
-    expect(walkPath({ from: 2, to: 5, back: false, board: line, cancelled: false, turn })).toEqual({ end: 5, stoppedAt: null, push: 0, spin: null, fired: [] });
+    expect(walkPath({ from: 2, to: 5, back: false, board: line, cancelled: false, turn })).toEqual({ end: 5, steps: 3, stoppedAt: null, push: 0, spin: null, fired: [] });
     expect(walkPath({ from: 2, to: 2, back: false, board: line, cancelled: false, objectAt: meets([2]).objectAt, turn }).fired).toEqual([]);
     expect(walkPath({ from: 2, to: 5, back: false, board: line, cancelled: true, objectAt: meets([3]).objectAt, turn }).fired).toEqual([]);
   });

@@ -87,6 +87,7 @@ export function parseSeasonSettingsForm(formData: FormData): {
         resetBalanceAfterUse: parseBool("points_resetBalanceAfterUse", true),
       },
       board: {
+        ...(formData.has("board_visualTheme") ? { visualTheme: String(formData.get("board_visualTheme")) } : {}),
         size: parseIntOr("board_size", 40),
         loop: parseBool("board_loop", false),
         bonusCount: parseIntOr("board_bonusCount", 4),

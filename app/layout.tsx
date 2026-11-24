@@ -102,7 +102,7 @@ export default async function RootLayout({
         <AccentSync accentKey={accentKey} />
         <I18nProvider locale={locale} t={t}>
           <ToastProvider>
-            <RealtimeProvider>
+            <RealtimeProvider key={user?.id ?? "guest"}>
               <AdminConsoleHost enabled={user?.role === "admin"} seasons={consoleSeasons}>
                 <TopLoader />
                 {showMaintenanceBanner && (

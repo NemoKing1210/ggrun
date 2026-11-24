@@ -4,6 +4,8 @@ import { getSeasonById } from "@/lib/modules/season/repository/seasons";
 import { logAdminAction, logEvent } from "@/lib/infrastructure/events";
 import { notifyUser } from "@/lib/modules/notifications/service";
 import { log } from "@/lib/infrastructure/logger";
+import { publish } from "@/lib/realtime/bus";
+import { seasonRoom } from "@/lib/realtime/protocol";
 
 import { AdminError } from "./errors";
 
@@ -59,6 +61,9 @@ export async function adminAdjustPlayer(input: {
   if (input.status !== undefined) patch.status = input.status;
   await updateSeasonPlayer(sp.id, patch);
   await logAdminAction({ actorId: actor.id, actionType: "player_adjusted", targetType: "season_player", targetId: sp.id, payload: { ...patch, reason: input.reason } });
+  if (input.position !== undefined) {
+    publish(seasonRoom(sp.seasonId), "board:sync", { seasonId: sp.seasonId, seasonPlayerId: sp.id });
+  }
   log.info("season.player_adjusted.persisted", { actorId: actor.id, seasonId: sp.seasonId, seasonPlayerId: sp.id, patch });
   const season = await getSeasonById(sp.seasonId);
   await notifyUser(sp.playerId, "player_adjusted", {

@@ -54,6 +54,8 @@ import {
 } from "@/lib/modules/catalog/pool/constants";
 import { f2gFilterSupport } from "@/lib/modules/catalog/pool/freetogame-taxonomy";
 import { DEFAULT_SEASON_CONFIG } from "@/lib/engine";
+import { BOARD_VISUAL_THEMES } from "@/lib/engine/types/board";
+import { resolveBoardTheme } from "@/lib/engine/config/board-theme";
 import { IeeStage, type EventOption, type IeeStageCatalog } from "@/components/admin/IeeStage";
 import {
   applyTemplate as applyTemplateToConfig,
@@ -326,6 +328,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
     formData.set("board_distribution", cfg.board.distribution);
     formData.set("board_regenerateOnSave", cfg.board.regenerateOnSave ? "true" : "false");
     formData.set("board_perCellGenre", (cfg.board.perCellGenre ?? false) ? "true" : "false");
+    formData.set("board_visualTheme", cfg.board.visualTheme);
     formData.set("rerolls_allowed", cfg.rerolls.allowed ? "true" : "false");
     formData.set("rerolls_limitPerGame", String(cfg.rerolls.limitPerGame));
     formData.set("rerolls_requireApproval", cfg.rerolls.requireApproval ? "true" : "false");
@@ -612,6 +615,15 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
                     {BOARD_DISTRIBUTIONS.map((o) => (
                       <option key={o.value} value={o.value}>
                         {o.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label={t.board.adventure.themeLabel} hint={t.board.adventure.themeHint}>
+                  <Select value={cfg.board.visualTheme} onChange={(e) => setBoard({ visualTheme: e.target.value as SeasonConfig["board"]["visualTheme"] })}>
+                    {BOARD_VISUAL_THEMES.map((value) => (
+                      <option key={value} value={value}>
+                        {value === "auto" ? format(t.board.adventure.automatic, { theme: t.board.adventure.themes[resolveBoardTheme({ ...cfg, board: { ...cfg.board, visualTheme: "auto" } })] }) : t.board.adventure.themes[value]}
                       </option>
                     ))}
                   </Select>

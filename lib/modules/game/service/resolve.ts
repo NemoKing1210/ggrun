@@ -18,7 +18,7 @@ import { canReroll, type RollOutcome } from "@/lib/engine";
 import { GameLoopError } from "./errors";
 import { assertActorAllowed, parseSeasonConfig } from "./helpers";
 import { endGameInFlight, pickNextGame, replacementPayload, startNextGame } from "./pick";
-import { applyResolvedTurn } from "./turn";
+import { applyResolvedTurn, type ResolvedTurnResult } from "./turn";
 import { notifyStaff, notifyUser } from "@/lib/modules/notifications/service";
 import { announceDecisions, hasPendingDecision } from "@/lib/modules/iee/decisions";
 import type { DecisionNote } from "@/lib/modules/iee/executor";
@@ -36,19 +36,7 @@ export async function resolveGameRoll(
     rating?: number;
   },
   opts?: { actor?: User },
-): Promise<{
-  diceResults?: number[];
-  fromPosition: number;
-  toPosition: number;
-  newBalancePoints: number;
-  /**
-   * What the landing cell's wheel produced, already persisted. The client
-   * animates a decision that is finished — a refresh cannot re-spin it.
-   */
-  wheel?: import("@/lib/engine").WheelOutcome;
-  /** The turn paused for the player's reaction (wave B, spec §7.4): nothing moved yet. */
-  reaction?: { decisionId: string; faces: number[] };
-}> {
+): Promise<Omit<ResolvedTurnResult, "diceResults"> & { diceResults?: number[] }> {
   const actor = opts?.actor ?? (await getCurrentUser());
   if (!actor) throw new GameLoopError("gameLoginRequired");
 

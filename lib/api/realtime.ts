@@ -82,7 +82,7 @@ export const REALTIME_ROOMS: readonly RealtimeRoomDoc[] = [
     kind: "owner",
     presence: false,
     summary:
-      "Private inbox of one user (notifications + read state). Owner-only; anonymous sockets and other users get `FORBIDDEN`.",
+      "One participant's private turn results, decisions, notifications and read state. Only the signed-in owner can join.",
   },
 ] as const;
 
@@ -92,6 +92,26 @@ export interface RealtimeEventDoc {
   summary: string;
   payload: z.ZodType;
 }
+
+const journey = z.object({
+  id: z.string(),
+  seasonId: z.string(),
+  seasonPlayerId: z.string(),
+  from: z.number().int(),
+  to: z.number().int(),
+  outcome: z.enum(["passed", "dropped", "relocated"]),
+  dice: z.array(z.number().int()),
+  segments: z.array(z.object({
+    kind: z.enum(["walk", "teleport", "push", "relocate"]),
+    from: z.number().int(),
+    to: z.number().int(),
+    steps: z.number().int(),
+  })),
+  cellType: z.enum(["start", "finish", "normal", "penalty", "bonus", "event", "teleport", "custom"]).nullable(),
+  landing: z.enum(["applied", "absorbed", "hidden", "none"]),
+  cancelled: z.boolean(),
+});
+const wheelKind = z.enum(["item", "effect", "nothing", "fallback"]);
 
 export const REALTIME_EVENTS = {
   "chat:message": {
@@ -135,6 +155,32 @@ export const REALTIME_EVENTS = {
       username: z.string(),
       avatarUrl: z.string().nullable(),
       lastSeenAt: z.iso.datetime().nullable(),
+      seq: z.number().int().optional(),
+    }),
+  },
+  "board:journey": {
+    rooms: ["season:<seasonId>"],
+    summary: "A committed turn or out-of-turn relocation. Deduplicate by id and use the board snapshot after reconnecting. Walk steps are signed and can include complete laps. Jumps have zero steps. Hidden landing outcomes reveal no grant or protection.",
+    payload: journey.extend({ seq: z.number().int().optional() }),
+  },
+  "board:sync": {
+    rooms: ["season:<seasonId>"],
+    summary: "Refresh the participant's position from the current season snapshot after a staff correction. Any active movement for this participant ends immediately.",
+    payload: z.object({ seasonId: z.string(), seasonPlayerId: z.string(), seq: z.number().int().optional() }),
+  },
+  "board:result": {
+    rooms: ["user:<userId>"],
+    summary: "The participant's private, committed turn result, including a landing wheel if it spun. Delivered for direct play, reactions and judge approval. The journey id matches the action response.",
+    payload: z.object({
+      journey,
+      wheel: z.object({
+        kind: wheelKind,
+        key: z.string().nullable(),
+        params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+        polarity: z.enum(["positive", "negative"]),
+        slices: z.array(z.object({ kind: wheelKind, key: z.string().nullable(), weight: z.number(), share: z.number() })),
+        fallbackReason: z.string().optional(),
+      }).optional(),
       seq: z.number().int().optional(),
     }),
   },

@@ -26,7 +26,7 @@ import { ChallengesPanel, type ChallengeRow } from "@/components/dashboard/Chall
 import { GamesHistory } from "@/components/dashboard/GamesHistory";
 import { LiveBadge, LiveFlash, SeasonLiveRefresh } from "@/components/realtime/season-live";
 import { AvatarBadge } from "@/components/ui/AvatarBadge";
-import { AvatarFallback } from "@/components/ui/AvatarFallback";
+import { DashboardAdventure } from "@/components/dashboard/DashboardAdventure";
 import { CELL_THEME } from "@/components/board/cell-theme";
 import { EmptyState, PageHeader } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/PageContainer";
@@ -66,7 +66,7 @@ import {
 } from "@/lib/modules/season/repository/seasons";
 import { getT } from "@/lib/i18n/server";
 import { format } from "@/lib/i18n/format";
-import { IeeIcon } from "@/components/iee/IeeIcon";
+import { resolveBoardTheme } from "@/lib/engine/config/board-theme";
 import type { Locale } from "@/lib/i18n/config";
 
 const dateLocales: Record<Locale, string> = {
@@ -282,7 +282,7 @@ export default async function DashboardPage() {
   const cellsAsked = heldItems.some((i) => registry.item(i.revisionId)?.usage.pick === "cell");
   const freeCells = cellsAsked ? await freeObjectCells(season.id) : [];
   // What stands on the track — the player's own way included (wave D, spec §6.18).
-  const objectAt = new Map((await boardObjectsBySeason(season.id, registry)).map((o) => [o.cell, o]));
+  const boardObjects = await boardObjectsBySeason(season.id, registry);
   const pickOf = (kind: "genre" | "years" | "game" | "cell" | null | undefined): PickOffer | undefined =>
     kind === "genre"
       ? { kind, options: offers?.genres ?? [] }
@@ -500,253 +500,138 @@ export default async function DashboardPage() {
         </section>
       </LiveFlash>
 
-      {/* Board progress mini */}
-      {cells.length > 0 ? (
-        <section
-          aria-label={t.core.dashboard.boardProgressTitle}
-          className="hud-card animate-hud-rise overflow-hidden bg-[#121210] p-3 sm:p-4"
-          style={{ animationDelay: "60ms" }}
-        >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#2a2a22] pb-2">
-            <h2 className="flex items-center gap-2 font-display text-sm uppercase tracking-widest">
-              <MapPinIcon className="size-4 text-amber" aria-hidden />
-              {t.core.dashboard.boardProgressTitle}
-              <span className="hidden font-mono text-[10px] tracking-widest text-dim sm:inline">
-                {"// "}
-                {seasonPlayer.position} / {totalCells - 1}
-              </span>
-            </h2>
-            <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
-              {"// TRACK "} {cells.length} CELLS
-            </span>
-          </div>
+      <DashboardAdventure
+        key={seasonPlayer.id}
+        userId={user.id}
+        seasonId={season.id}
+        seasonSlug={season.slug}
+        loop={seasonConfig.success && seasonConfig.data.board.loop}
+        theme={resolveBoardTheme(season.config)}
+        cells={cells.map(({ position, cellType, label }) => ({ position, cellType, label }))}
+        player={{
+          seasonPlayerId: seasonPlayer.id,
+          username: user.username,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          position: seasonPlayer.position,
+        }}
+        objects={boardObjects}
+        entries={views}
+      >
+        {/* Current game */}
+        {iee?.enabled && challenges.length > 0 ? (
+          <ChallengesPanel challenges={challenges} itemNames={itemNames} effectNames={effectNames} />
+        ) : null}
 
-          <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-10 lg:grid-cols-12">
-            {cells.map((cell) => {
-              const theme = CELL_THEME[cell.cellType];
-              const isHere = cell.position === seasonPlayer.position;
-              const isPast = cell.position < seasonPlayer.position;
-              const object = objectAt.get(cell.position);
-              return (
-                <div
-                  key={cell.id}
-                  className={`group relative flex aspect-square flex-col items-center justify-center border p-1 text-center transition-all [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${theme.box} ${isHere ? "ring-2 ring-amber ring-offset-1 ring-offset-[#121210] z-10 scale-[1.04] shadow-[0_0_12px_rgba(242,169,0,0.35)]" : isPast ? "opacity-70" : ""}`}
-                  title={
-                    cell.label
-                      ? `${t.core.cellTypes[cell.cellType]}: ${cell.label}`
-                      : t.core.cellTypes[cell.cellType]
-                  }
-                >
-                  {cell.cellType !== "normal" ? (
-                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-[0.08]">
-                      <CellMiniIcon type={cell.cellType} className="size-6" />
-                    </span>
-                  ) : null}
-                  <span
-                    className={`absolute right-1 top-1 size-1 ${theme.dot} [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]`}
-                    aria-hidden
-                  />
-                  {object ? (
-                    <span
-                      title={format(t.board.cell.objectOn, { name: object.name[locale] || object.name.ru, owner: object.owner ? (object.owner.displayName ?? object.owner.username) : "—" })}
-                      data-object={object.cell}
-                      className={`absolute left-0.5 top-0.5 z-10 inline-flex size-4 items-center justify-center border p-px [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)] ${object.polarity === "negative" ? "border-danger/60 bg-danger/15 text-danger" : "border-amber/60 bg-amber/15 text-amber"}`}
-                    >
-                      <IeeIcon kind="item" glyph={object.glyph} entryKey={object.key} art={object.art} alt={object.name[locale] || object.name.ru} className="size-full" />
-                    </span>
-                  ) : null}
-                  {isHere ? (
-                    <span
-                      className="absolute inset-[3px] flex items-center justify-center bg-amber/12 [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]"
-                      aria-hidden
-                    >
-                      <span
-                        className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(242,169,0,0.18),transparent_70%)]"
-                        aria-hidden
-                      />
-                    </span>
-                  ) : null}
-                  {isHere ? (
-                    <span className="relative flex flex-col items-center">
-                      <span className="relative inline-flex size-7 items-center justify-center overflow-hidden border border-amber bg-amber/20 shadow-[0_0_8px_rgba(242,169,0,0.4)] [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                        {user.avatarUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={user.avatarUrl} alt="" className="size-full object-cover" />
-                        ) : (
-                          <AvatarFallback
-                            seed={user.id}
-                            name={user.displayName ?? user.username}
-                            className="size-full"
-                            emojiClassName="text-sm"
-                          />
-                        )}
-                      </span>
-                      <span className="ammo-counter mt-0.5 text-[9px] font-bold leading-none text-amber">
-                        {String(cell.position).padStart(2, "0")}
-                      </span>
-                    </span>
-                  ) : (
-                    <>
-                      <span className="ammo-counter relative text-xs leading-none">
-                        {String(cell.position).padStart(2, "0")}
-                      </span>
-                      {cell.cellType !== "normal" ? (
-                        <span className="relative mt-0.5">
-                          <CellMiniIcon type={cell.cellType} className="size-3 opacity-60" />
-                        </span>
-                      ) : null}
-                    </>
-                  )}
-                  {isHere ? (
-                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap bg-amber px-1 font-mono text-[8px] font-bold leading-none tracking-widest text-black [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]">
-                      {t.core.dashboard.youHere}
-                    </span>
-                  ) : null}
-                </div>
-              );
+        {/* The turn waits for the player's reaction to the dice (spec §7.4). */}
+        {iee?.enabled ? <ReactionPanel windows={reactionCards} /> : null}
+
+        {/* A choice waits above the inventory: the player answers it before using items (spec §7.6). */}
+        {iee?.enabled && decisionCards.length > 0 ? <DecisionPanel decisions={decisionCards} items={decisionItems} /> : null}
+
+        {/* A choice of games: the player takes one, and it is their roll (spec §7.12). */}
+        {iee?.enabled ? <GameChoicePanel choice={choiceCard} /> : null}
+
+        {iee?.enabled && (heldItems.length > 0 || statuses.length > 0) ? (
+          <InventoryPanel
+            items={heldItems.flatMap((i) => {
+              const view = registry.instanceView(i.revisionId);
+              if (!view) return [];
+              // An item that asks for a pick from the catalog offers what the server would accept (spec §6.12).
+              const item = registry.item(i.revisionId);
+              const entryOptions = item?.usage.entryChoice
+                ? entryChoiceOptions(item.usage.entryChoice, registry, item).map((e) => registry.view(e))
+                : undefined;
+              // An item that asks for a pick for the next game offers what the season's pool does (spec §6.16).
+              const pick = pickOf(item?.usage.pick);
+              return [{ id: i.id, chargesLeft: i.chargesLeft, source: i.source, view, ...(entryOptions ? { entryOptions } : {}), ...(pick ? { pick } : {}) }];
             })}
-          </div>
-
-          <div className="mt-3 h-1.5 w-full overflow-hidden border border-[#2a2a22] bg-[#1a1a14] [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-            <div
-              className="h-full bg-amber/70 transition-all"
-              style={{ width: `${Math.min(100, progressPct)}%` }}
-            />
-          </div>
-
-          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5">
-            {(Object.keys(CELL_THEME) as Array<keyof typeof CELL_THEME>)
-              .filter((k) => k !== "normal")
-              .map((k) => (
-                <span
-                  key={k}
-                  className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-dim"
-                >
-                  <span
-                    className={`inline-block size-2 ${CELL_THEME[k].dot} [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]`}
-                    aria-hidden
-                  />
-                  {t.core.cellTypes[k]}
-                </span>
-              ))}
-          </div>
-        </section>
-      ) : null}
-
-      {/* Current game */}
-      {iee?.enabled && challenges.length > 0 ? (
-        <ChallengesPanel challenges={challenges} itemNames={itemNames} effectNames={effectNames} />
-      ) : null}
-
-      {/* The turn waits for the player's reaction to the dice (spec §7.4). */}
-      {iee?.enabled ? <ReactionPanel windows={reactionCards} wheelEntries={views} /> : null}
-
-      {/* A choice waits above the inventory: the player answers it before using items (spec §7.6). */}
-      {iee?.enabled && decisionCards.length > 0 ? <DecisionPanel decisions={decisionCards} items={decisionItems} /> : null}
-
-      {/* A choice of games: the player takes one, and it is their roll (spec §7.12). */}
-      {iee?.enabled ? <GameChoicePanel choice={choiceCard} /> : null}
-
-      {iee?.enabled && (heldItems.length > 0 || statuses.length > 0) ? (
-        <InventoryPanel
-          items={heldItems.flatMap((i) => {
-            const view = registry.instanceView(i.revisionId);
-            if (!view) return [];
-            // An item that asks for a pick from the catalog offers what the server would accept (spec §6.12).
-            const item = registry.item(i.revisionId);
-            const entryOptions = item?.usage.entryChoice
-              ? entryChoiceOptions(item.usage.entryChoice, registry, item).map((e) => registry.view(e))
-              : undefined;
-            // An item that asks for a pick for the next game offers what the season's pool does (spec §6.16).
-            const pick = pickOf(item?.usage.pick);
-            return [{ id: i.id, chargesLeft: i.chargesLeft, source: i.source, view, ...(entryOptions ? { entryOptions } : {}), ...(pick ? { pick } : {}) }];
-          })}
-          statuses={statuses}
-          targets={targetOptions.map((o) => ({ ...o, untargetable: standing.get(o.seasonPlayerId)?.untargetable ?? false }))}
-          allowTargeting={iee.allowTargetingOthers}
-          selfPosition={seasonPlayer.position}
-          forbidden={standing.get(seasonPlayer.id)?.forbidItems ?? false}
-          deciding={decisionCards.length > 0 || reactionCards.length > 0 || choiceCard !== null}
-        />
-      ) : null}
-
-      {/*
-        A finished run offers no roll.
-
-        `player_status` used to be display-only: the button stayed live for a
-        participant who had finished, withdrawn or been eliminated, and the
-        server took the roll. The server refuses it now, and a button that only
-        produces an error is worse than no button.
-      */}
-      {seasonPlayer.status !== "active" ? (
-        <section className="hud-card animate-hud-rise flex flex-col items-center gap-2 p-8 text-center">
-          <TrophyIcon className="size-10 text-amber" aria-hidden />
-          <h2 className="font-display text-lg uppercase tracking-widest">
-            {t.core.dashboard.runOver}
-          </h2>
-          <StatusBadge
-            kind="player"
-            status={seasonPlayer.status}
-            label={t.core.playerStatuses[seasonPlayer.status]}
+            statuses={statuses}
+            targets={targetOptions.map((o) => ({ ...o, untargetable: standing.get(o.seasonPlayerId)?.untargetable ?? false }))}
+            allowTargeting={iee.allowTargetingOthers}
+            selfPosition={seasonPlayer.position}
+            forbidden={standing.get(seasonPlayer.id)?.forbidItems ?? false}
+            deciding={decisionCards.length > 0 || reactionCards.length > 0 || choiceCard !== null}
           />
-          {seasonPlayer.finishedAt ? (
-            <p className="text-base text-zinc-300">
-              {format(t.core.dashboard.finishedOn, {
-                date: dateFormatter.format(seasonPlayer.finishedAt),
-              })}
-            </p>
-          ) : null}
-          <p className="text-sm text-dim">{t.core.dashboard.runOverHint}</p>
-        </section>
-      ) : (
-        <RollCard
-          seasonPlayerId={seasonPlayer.id}
-          openRoll={
-            openRoll
-              ? {
-                  id: openRoll.id,
-                  game: toGameSummary(openRoll.game),
-                  rolledAt: openRoll.rolledAt.toISOString(),
-                }
-              : null
-          }
-          pendingCompletion={
-            pendingCompletion
-              ? {
-                  id: pendingCompletion.id,
-                  outcome: pendingCompletion.outcome as "passed" | "dropped",
-                  reason: pendingCompletion.reason,
-                  rating: pendingCompletion.rating,
-                  requestedAt: pendingCompletion.requestedAt.toISOString(),
-                }
-              : null
-          }
-          pendingReroll={
-            pendingReroll
-              ? {
-                  id: pendingReroll.id,
-                  reason: pendingReroll.reason,
-                  requestedAt: pendingReroll.requestedAt.toISOString(),
-                }
-              : null
-          }
-          rerollsUsed={seasonPlayer.rerollsUsed}
-          rerollApproved={!!approvedReroll}
-          rerollNeedsApproval={
-            seasonConfig.success ? seasonConfig.data.rerolls.requireApproval : true
-          }
-          lastDice={lastMoves[0]?.diceResults ?? null}
-          reacting={reactionCards.length > 0}
-          choosing={choiceCard !== null}
-          conditions={openRoll ? conditionsOf(openRoll.id) : []}
-          catalogGames={catalogPreview.map((g) => ({
-            title: g.title,
-            coverUrl: g.coverUrl,
-            platform: g.platform,
-          }))}
-          wheelEntries={views}
-        />
-      )}
+        ) : null}
+
+        {/*
+          A finished run offers no roll.
+
+          `player_status` used to be display-only: the button stayed live for a
+          participant who had finished, withdrawn or been eliminated, and the
+          server took the roll. The server refuses it now, and a button that only
+          produces an error is worse than no button.
+        */}
+        {seasonPlayer.status !== "active" ? (
+          <section className="hud-card animate-hud-rise flex flex-col items-center gap-2 p-8 text-center">
+            <TrophyIcon className="size-10 text-amber" aria-hidden />
+            <h2 className="font-display text-lg uppercase tracking-widest">
+              {t.core.dashboard.runOver}
+            </h2>
+            <StatusBadge
+              kind="player"
+              status={seasonPlayer.status}
+              label={t.core.playerStatuses[seasonPlayer.status]}
+            />
+            {seasonPlayer.finishedAt ? (
+              <p className="text-base text-zinc-300">
+                {format(t.core.dashboard.finishedOn, {
+                  date: dateFormatter.format(seasonPlayer.finishedAt),
+                })}
+              </p>
+            ) : null}
+            <p className="text-sm text-dim">{t.core.dashboard.runOverHint}</p>
+          </section>
+        ) : (
+          <RollCard
+            seasonPlayerId={seasonPlayer.id}
+            openRoll={
+              openRoll
+                ? {
+                    id: openRoll.id,
+                    game: toGameSummary(openRoll.game),
+                    rolledAt: openRoll.rolledAt.toISOString(),
+                  }
+                : null
+            }
+            pendingCompletion={
+              pendingCompletion
+                ? {
+                    id: pendingCompletion.id,
+                    outcome: pendingCompletion.outcome as "passed" | "dropped",
+                    reason: pendingCompletion.reason,
+                    rating: pendingCompletion.rating,
+                    requestedAt: pendingCompletion.requestedAt.toISOString(),
+                  }
+                : null
+            }
+            pendingReroll={
+              pendingReroll
+                ? {
+                    id: pendingReroll.id,
+                    reason: pendingReroll.reason,
+                    requestedAt: pendingReroll.requestedAt.toISOString(),
+                  }
+                : null
+            }
+            rerollsUsed={seasonPlayer.rerollsUsed}
+            rerollApproved={!!approvedReroll}
+            rerollNeedsApproval={
+              seasonConfig.success ? seasonConfig.data.rerolls.requireApproval : true
+            }
+            lastDice={lastMoves[0]?.diceResults ?? null}
+            reacting={reactionCards.length > 0}
+            choosing={choiceCard !== null}
+            conditions={openRoll ? conditionsOf(openRoll.id) : []}
+            catalogGames={catalogPreview.map((g) => ({
+              title: g.title,
+              coverUrl: g.coverUrl,
+              platform: g.platform,
+            }))}
+          />
+        )}
+      </DashboardAdventure>
 
       {/* Game history */}
       <section

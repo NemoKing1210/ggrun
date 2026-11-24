@@ -107,9 +107,14 @@ describe("resolveAction", () => {
     expect(state.resolveGameRoll).not.toHaveBeenCalled();
   });
 
-  it("passes the parsed rating and comment through and returns the wheel", async () => {
-    const wheel = { kind: "advance", steps: 2 };
-    state.resolveGameRoll.mockResolvedValue({ wheel });
+  it("passes the parsed rating and comment through and returns the confirmed journey and wheel", async () => {
+    const wheel = { kind: "item", key: "spare_die", params: {}, polarity: "positive", slices: [] };
+    const journey = {
+      id: "move-1", seasonId: "season-1", seasonPlayerId: "sp-1", from: 1, to: 3,
+      outcome: "passed", dice: [2], segments: [{ kind: "walk", from: 1, to: 3, steps: 2 }],
+      cancelled: false, cellType: "bonus", landing: "applied",
+    };
+    state.resolveGameRoll.mockResolvedValue({ wheel, journey });
 
     const result = await resolveAction(
       {},
@@ -130,7 +135,7 @@ describe("resolveAction", () => {
       comment: "great",
       rating: 8,
     });
-    expect(result).toEqual({ wheel });
+    expect(result).toEqual({ wheel, journey });
     expect(state.revalidatePath).toHaveBeenCalledWith("/dashboard");
     expect(state.revalidatePath).toHaveBeenCalledWith("/board");
   });

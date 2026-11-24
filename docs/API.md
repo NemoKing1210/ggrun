@@ -419,10 +419,10 @@ The live channel is not part of OpenAPI — it lives in the `x-realtime` extensi
 | Room | Visibility | Presence | Events | Notes |
 | --- | --- | --- | --- | --- |
 | `chat` | public | yes | `chat:message`, `chat:typing`, `presence:update` | Global chat. Anyone may join; only authenticated users may send or type. |
-| `season:<seasonId>` | public | yes | `board:event`, `presence:update` | One season's public board/feed events — movement, rolls, items, effects. |
+| `season:<seasonId>` | public | yes | `board:event`, `board:journey`, `board:sync`, `presence:update` | One season's public board/feed events — movement, rolls, items, effects. |
 | `audit` | staff | no | `audit:created` | Admin audit log live tail. Staff only (`admin`/`judge`), re-checked against a fresh session on every join. |
 | `bots:<seasonId>` | staff | no | `bots:activity`, `bots:log`, `bots:run` | Live test-bot console for one season. Staff only — bots are indistinguishable from real players in public surfaces, so their activity is never published elsewhere. |
-| `user:<userId>` | owner | no | `decisions:update`, `notifications:created`, `notifications:read` | Private inbox of one user (notifications + read state). Owner-only; anonymous sockets and other users get `FORBIDDEN`. |
+| `user:<userId>` | owner | no | `board:result`, `decisions:update`, `notifications:created`, `notifications:read` | One participant's private turn results, decisions, notifications and read state. Only the signed-in owner can join. |
 
 Join policy errors: `UNKNOWN_ROOM` (Room is not a known room name, is empty, or is longer than 80 characters.) · `FORBIDDEN` (`audit` / `bots:<seasonId>` without the `admin` or `judge` role, or `user:<userId>` not owned by the socket.) · `RATE_LIMITED` (More than 20 `join` attempts within 10 s on one socket.) · `ROOM_LIMIT` (The socket already holds 8 rooms.).
 
@@ -660,6 +660,424 @@ Rooms: `audit`
     "username",
     "avatarUrl",
     "lastSeenAt"
+  ],
+  "additionalProperties": false
+}
+```
+
+#### `board:journey`
+
+A committed turn or out-of-turn relocation. Deduplicate by id and use the board snapshot after reconnecting. Walk steps are signed and can include complete laps. Jumps have zero steps. Hidden landing outcomes reveal no grant or protection.
+
+Rooms: `season:<seasonId>`
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "seasonId": {
+      "type": "string"
+    },
+    "seasonPlayerId": {
+      "type": "string"
+    },
+    "from": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "to": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "passed",
+        "dropped",
+        "relocated"
+      ]
+    },
+    "dice": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      }
+    },
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "walk",
+              "teleport",
+              "push",
+              "relocate"
+            ]
+          },
+          "from": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "to": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "kind",
+          "from",
+          "to",
+          "steps"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "cellType": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "start",
+            "finish",
+            "normal",
+            "penalty",
+            "bonus",
+            "event",
+            "teleport",
+            "custom"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "landing": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "absorbed",
+        "hidden",
+        "none"
+      ]
+    },
+    "cancelled": {
+      "type": "boolean"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "id",
+    "seasonId",
+    "seasonPlayerId",
+    "from",
+    "to",
+    "outcome",
+    "dice",
+    "segments",
+    "cellType",
+    "landing",
+    "cancelled"
+  ],
+  "additionalProperties": false
+}
+```
+
+#### `board:sync`
+
+Refresh the participant's position from the current season snapshot after a staff correction. Any active movement for this participant ends immediately.
+
+Rooms: `season:<seasonId>`
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "seasonId": {
+      "type": "string"
+    },
+    "seasonPlayerId": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "seasonId",
+    "seasonPlayerId"
+  ],
+  "additionalProperties": false
+}
+```
+
+#### `board:result`
+
+The participant's private, committed turn result, including a landing wheel if it spun. Delivered for direct play, reactions and judge approval. The journey id matches the action response.
+
+Rooms: `user:<userId>`
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "journey": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "seasonId": {
+          "type": "string"
+        },
+        "seasonPlayerId": {
+          "type": "string"
+        },
+        "from": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "to": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "dropped",
+            "relocated"
+          ]
+        },
+        "dice": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "walk",
+                  "teleport",
+                  "push",
+                  "relocate"
+                ]
+              },
+              "from": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "to": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "steps": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "kind",
+              "from",
+              "to",
+              "steps"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "cellType": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "start",
+                "finish",
+                "normal",
+                "penalty",
+                "bonus",
+                "event",
+                "teleport",
+                "custom"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "landing": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "absorbed",
+            "hidden",
+            "none"
+          ]
+        },
+        "cancelled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "seasonId",
+        "seasonPlayerId",
+        "from",
+        "to",
+        "outcome",
+        "dice",
+        "segments",
+        "cellType",
+        "landing",
+        "cancelled"
+      ],
+      "additionalProperties": false
+    },
+    "wheel": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "item",
+            "effect",
+            "nothing",
+            "fallback"
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          }
+        },
+        "polarity": {
+          "type": "string",
+          "enum": [
+            "positive",
+            "negative"
+          ]
+        },
+        "slices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "item",
+                  "effect",
+                  "nothing",
+                  "fallback"
+                ]
+              },
+              "key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "weight": {
+                "type": "number"
+              },
+              "share": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "key",
+              "weight",
+              "share"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "fallbackReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "key",
+        "params",
+        "polarity",
+        "slices"
+      ],
+      "additionalProperties": false
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "journey"
   ],
   "additionalProperties": false
 }

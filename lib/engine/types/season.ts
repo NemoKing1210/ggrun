@@ -15,6 +15,7 @@ export interface SeasonConfig {
     resetBalanceAfterUse: boolean;
   };
   board: {
+    visualTheme: import("./board").BoardVisualTheme;
     size: number;
     loop: boolean;
     bonusCount: number;

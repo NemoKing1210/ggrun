@@ -24,7 +24,7 @@ import type { TurnHook } from "../iee/resolve/live";
 import { applyReaction, withReaction, type ReactionRules, type ReactionView } from "./reaction";
 
 export * from "./reaction";
-import type { CellLike, HookTurnContext, IeeModifiers, Polarity, SeasonConfig } from "../types";
+import type { CellLike, HookTurnContext, IeeModifiers, JourneySegment, Polarity, SeasonConfig } from "../types";
 
 /** A board cell as the turn reads it. */
 export type TurnCell = Pick<CellLike, "position" | "cellType" | "config">;
@@ -102,6 +102,8 @@ export interface PlayedTurn {
    * longer move.
    */
   movedTo: number;
+  /** Actual travel before and after the landing. Object pushes do not enter intervening cells. */
+  segments: JourneySegment[];
   /** The objects that acted on the move, in the order the walk met them (wave D, spec §7.7). */
   objects: FiredObject[];
   /** `noMove`: the token stays, so no cell fires and no wheel spins. */
@@ -191,11 +193,16 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
   // 7 — the path (wave D, spec §7.7): the move walks to where it ends, and the
   // objects on its way act — a stop ends it there without a landing.
   const back = result.direction === null ? turn.outcome === "dropped" : result.direction === "back";
+  // Position overrides specify a destination only. A regular move also knows the full
+  // distance behind its wrapped destination, including complete circuits of the board.
+  const directedSteps = (back ? -1 : 1) * (raw.signedSteps + moved.positionAdjustment);
+  const hasLoopDistance = config.board.loop && afterMove.forcedPosition === null && directedSteps >= 0;
   const walk = walkPath({
     from: input.position,
     to: moved.newPosition,
     back,
     board: config.board,
+    distance: hasLoopDistance ? directedSteps : undefined,
     cancelled: moveCancelled,
     objectAt: input.objectAt,
     turn: {
@@ -212,6 +219,14 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
   // A push is no walk: it moves the mover from the object's cell, back no further than the start (§6.18).
   let finalPosition = walk.stoppedAt === null ? walk.end : normalizePosition(Math.max(0, walk.stoppedAt + walk.push), config.board);
   const movedTo = finalPosition;
+  const segments: JourneySegment[] = [];
+  if (walk.steps !== 0) {
+    segments.push({ kind: "walk", from: input.position, to: walk.end, steps: walk.steps });
+  } else if (walk.end !== input.position) {
+    // An explicit position can take precedence even when the regular move was cancelled.
+    segments.push({ kind: "relocate", from: input.position, to: walk.end, steps: 0 });
+  }
+  if (movedTo !== walk.end) segments.push({ kind: "push", from: walk.end, to: movedTo, steps: 0 });
   let balance = moved.newBalancePoints;
   let ledgerDelta = 0;
   let ledgerReason: string | undefined;
@@ -238,6 +253,12 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     if (!beforeCell.skipCellEffect) {
       const effect = applyCellEffect(landed, finalPosition, balance);
       finalPosition = normalizePosition(effect.position, config.board);
+      if (finalPosition !== movedTo) {
+        // Numeric bonus/penalty steps displace the token too. Only the teleport rule
+        // should announce a portal, including when a custom cell uses that rule.
+        const key = typeof landed.config.effectKey === "string" ? landed.config.effectKey : landed.cellType;
+        segments.push({ kind: key === "teleport" ? "teleport" : "relocate", from: movedTo, to: finalPosition, steps: 0 });
+      }
       balance = effect.balancePoints;
       ledgerDelta += effect.ledgerDelta;
       if (effect.reason) ledgerReason = effect.reason;
@@ -289,6 +310,7 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     result: result.result,
     direction: result.direction,
     movedTo,
+    segments,
     objects: walk.fired,
     moveCancelled,
     landed,
@@ -320,25 +342,38 @@ export function walkPath(input: {
   to: number;
   back: boolean;
   board: SeasonConfig["board"];
+  /** Directed travel before wrapping, when the move carries its original distance. */
+  distance?: number;
   cancelled: boolean;
   objectAt?: (position: number) => TurnObject | null;
   /** What the objects' rules read of the turn: its roll, outcome and dice. */
   turn: HookTurnContext;
-}): { end: number; stoppedAt: number | null; push: number; spin: Polarity | null; fired: FiredObject[] } {
+}): { end: number; steps: number; stoppedAt: number | null; push: number; spin: Polarity | null; fired: FiredObject[] } {
   const { from, to, back, board } = input;
-  const out = { end: to, stoppedAt: null as number | null, push: 0, spin: null as Polarity | null, fired: [] as FiredObject[] };
-  if (input.cancelled || !input.objectAt || from === to) return out;
+  const out = { end: to, steps: 0, stoppedAt: null as number | null, push: 0, spin: null as Polarity | null, fired: [] as FiredObject[] };
+  if (input.cancelled) return out;
   const size = board.size;
   let remaining = board.loop ? (back ? from - to : to - from) : Math.abs(to - from);
-  if (board.loop) remaining = ((remaining % size) + size) % size;
+  if (board.loop) remaining = input.distance ?? ((remaining % size) + size) % size;
   const step = back ? -1 : 1;
+  if (!input.objectAt) {
+    out.steps = board.loop ? step * remaining : to - from;
+    return out;
+  }
   let at = from;
   const met = new Set<string>();
   while (remaining > 0) {
+    // Each object fires on first entry. After one orbit every cell has been inspected.
+    if (board.loop && Math.abs(out.steps) === size) {
+      out.steps += remaining * step;
+      at = normalizePosition(at + remaining * step, board);
+      break;
+    }
     const next = at + step;
     if (!board.loop && (next < 0 || next > size - 1)) break;
     at = board.loop ? ((next % size) + size) % size : next;
     remaining -= 1;
+    out.steps += step;
     const object = input.objectAt(at);
     if (!object || met.has(object.instanceId)) continue;
     met.add(object.instanceId);
