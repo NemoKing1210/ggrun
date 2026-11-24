@@ -1,4 +1,4 @@
-import type { BoardJourney, BoardTheme, CellType } from "@/lib/engine/types";
+import type { BoardJourney, BoardTheme, CellType, IeePlayerSnapshot } from "@/lib/engine/types";
 
 export interface AdventureCell {
   position: number;
@@ -12,6 +12,17 @@ export interface AdventurePlayer {
   displayName?: string | null;
   position: number;
   avatarUrl?: string | null;
+  lastSeenAt?: string | null;
+  status?: IeePlayerSnapshot["status"];
+  balancePoints?: number;
+  streakPass?: number;
+  streakDrop?: number;
+  currentGame?: {
+    title: string | null;
+    genres: readonly string[];
+    platform: string | null;
+    description: string | null;
+  } | null;
 }
 
 const landscapes = {

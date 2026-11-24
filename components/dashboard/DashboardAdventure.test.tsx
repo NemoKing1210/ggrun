@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoardJourney, WheelOutcome } from "@/lib/engine";
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
+import { format } from "@/lib/i18n/format";
 import { DashboardAdventure } from "./DashboardAdventure";
 import { useTurnFeedbackAction, type TurnFeedbackResult } from "./turn-feedback";
 
@@ -29,7 +30,7 @@ const move: BoardJourney = {
 const wheel: WheelOutcome = {
   kind: "nothing", key: null, polarity: "positive", params: {}, slices: [],
 };
-const cells = [{ position: 0, cellType: "start" as const }, { position: 1, cellType: "bonus" as const }];
+const cells = [{ position: 0, cellType: "start" as const }, { position: 1, cellType: "bonus" as const, config: { amount: 4, genres: ["RPG"] } }];
 
 function Submit({ result }: { result: TurnFeedbackResult | Promise<TurnFeedbackResult> }) {
   const send = useTurnFeedbackAction(async () => result);
@@ -41,6 +42,8 @@ function mount(result: TurnFeedbackResult | Promise<TurnFeedbackResult>) {
     <I18nProvider locale="en" t={t}>
       <DashboardAdventure
         userId="u" seasonId="s" seasonSlug="run" entries={{}} loop={false} theme="fantasy" cells={cells}
+        cellSettings={{ size: 2, loop: false, perCellGenre: true, wheels: true, challenges: false }}
+        roster={[{ seasonPlayerId: "p", username: "ada", position: 0 }, { seasonPlayerId: "q", username: "eve", position: 1 }]}
         player={{ seasonPlayerId: "p", username: "ada", position: 0 }}
       >
         <Submit result={result} />
@@ -96,13 +99,23 @@ describe("dashboard movement and private rewards", () => {
       .toBe("/seasons/run/board?cell=1#adventure-map");
   });
 
-  it("lets an inspected stop open on the full map without changing the player's position", () => {
+  it("opens a stop in HQ with its configured rules, occupant and link to the same public cell", async () => {
     const view = mount({});
-    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-map-stop="1"]')!);
-    expect(screen.getByRole("link", { name: t.board.adventure.openBoard }).getAttribute("href"))
+    const stop = view.container.querySelector<HTMLButtonElement>('[data-map-stop="1"]')!;
+    stop.focus();
+    fireEvent.click(stop);
+    const details = within(screen.getByRole("dialog", { name: format(t.board.adventure.cell, { n: 1 }) }));
+    expect(details.getByText(format(t.board.cell.amount, { n: "+4" }))).toBeTruthy();
+    expect(details.getByText(t.board.reference.positiveWheel)).toBeTruthy();
+    expect(details.getByText(format(t.board.reference.nextGameGenres, { genres: "rpg" }))).toBeTruthy();
+    expect(details.getByRole("link", { name: "eve" }).getAttribute("href")).toBe("/players/eve");
+    expect(details.getByRole("link", { name: t.board.adventure.openBoard }).getAttribute("href"))
       .toBe("/seasons/run/board?cell=1#adventure-map");
-    expect(view.container.querySelector('[data-map-stop="0"]')?.getAttribute("aria-label")).toContain("ada");
-    expect(view.container.querySelector('[data-map-stop="1"]')?.getAttribute("aria-label")).not.toContain("ada");
+    fireEvent.click(details.getByRole("button", { name: t.board.cell.prevCell }));
+    expect(within(screen.getByRole("dialog")).getByRole("link", { name: "ada" }).getAttribute("href")).toBe("/players/ada");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(document.activeElement).toBe(stop);
   });
 
   it("keeps the next move at its origin while the player reads a previous reward", async () => {
@@ -126,6 +139,42 @@ describe("dashboard movement and private rewards", () => {
     }
     expect(screen.getByRole("link", { name: t.board.adventure.openBoard }).getAttribute("href"))
       .toBe("/seasons/run/board?cell=0#adventure-map");
+  });
+
+  it("keeps a private reward queued while the player reads a cell", async () => {
+    const view = mount({});
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-map-stop="1"]')!);
+    act(() => transport.handlers.get("user:u/board:result")?.({ journey: move, wheel }));
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByText(t.iee.wheel.gotNothing)).toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: t.core.gameInfo.close }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(within(screen.getByRole("dialog")).getByText(t.iee.wheel.gotNothing)).toBeTruthy();
+  });
+
+  it("keeps the guide open when a submitted turn returns, then offers its reward once", async () => {
+    const request = Promise.withResolvers<TurnFeedbackResult>();
+    mount(request.promise);
+    fireEvent.click(screen.getByText("Submit"));
+    fireEvent.click(screen.getByRole("button", { name: t.board.reference.guide }));
+    const guide = screen.getByRole("dialog", { name: t.board.reference.guide });
+    const result = { journey: move, wheel };
+    act(() => transport.handlers.get("user:u/board:result")?.(result));
+    await act(async () => { request.resolve(result); });
+    for (const elapsed of [650, 100, 220]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+    }
+    expect(screen.getAllByRole("dialog")).toEqual([guide]);
+    expect(screen.queryByText(t.iee.wheel.gotNothing)).toBeNull();
+    fireEvent.click(within(guide).getByRole("button", { name: t.core.gameInfo.close }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const reward = within(screen.getByRole("dialog"));
+    expect(reward.getByText(t.iee.wheel.gotNothing)).toBeTruthy();
+    fireEvent.click(reward.getByRole("button"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("delivers a judge-approved turn and its private result when playback is interrupted", async () => {

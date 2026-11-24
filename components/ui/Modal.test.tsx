@@ -64,6 +64,51 @@ describe("Modal", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("cycles Tab in both directions and returns focus to the opener", () => {
+    const renderReference = (open: boolean) => <>
+      <button>Map marker</button>
+      {open && <Modal open onClose={() => undefined}>
+        <button>First</button><button disabled>Disabled</button><a href="/rules">Rules</a>
+      </Modal>}
+    </>;
+    const view = render(renderReference(false));
+    const marker = screen.getByRole("button", { name: "Map marker" });
+    marker.focus();
+    view.rerender(renderReference(true));
+    const first = screen.getByRole("button", { name: "First" });
+    const last = screen.getByRole("link", { name: "Rules" });
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    view.rerender(renderReference(false));
+    expect(document.activeElement).toBe(marker);
+  });
+
+  it("gives Escape to the topmost panel and keeps its return path if the underlying panel disappears", () => {
+    const dismissReference = vi.fn();
+    const dismissReward = vi.fn();
+    const scene = (reference: boolean, reward: boolean) => <>
+      <button>Marker</button>
+      {reference && <Modal open onClose={dismissReference}><button>Rules</button></Modal>}
+      {reward && <Modal open onClose={dismissReward}>Reward</Modal>}
+    </>;
+    const view = render(scene(false, false));
+    const marker = screen.getByRole("button", { name: "Marker" });
+    marker.focus();
+    view.rerender(scene(true, false));
+    screen.getByRole("button", { name: "Rules" }).focus();
+    view.rerender(scene(true, true));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(dismissReward).toHaveBeenCalledOnce();
+    expect(dismissReference).not.toHaveBeenCalled();
+    view.rerender(scene(false, true));
+    view.rerender(scene(false, false));
+    expect(document.activeElement).toBe(marker);
+  });
+
   it("locks body scroll while mounted and restores it on unmount", () => {
     const { unmount } = render(
       <Modal open onClose={() => undefined}>

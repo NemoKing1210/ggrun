@@ -14,7 +14,7 @@ vi.mock("@/lib/modules/season/repository/players", () => ({
 vi.mock("@/lib/modules/iee/registry", () => ({ getSeasonRegistry: io.registry }));
 vi.mock("@/lib/modules/iee/repository", () => ({ effectBadgesBySeason: io.effects, boardObjectsBySeason: io.objects }));
 
-const season = { id: "s", config: { board: { loop: true, visualTheme: "fantasy" } }, startedAt: null } as Season;
+const season = { id: "s", slug: "old-run", config: { board: { loop: true, visualTheme: "fantasy" } }, startedAt: null } as Season;
 beforeEach(() => {
   vi.clearAllMocks();
   io.board.mockResolvedValue({ id: "board" });
@@ -34,7 +34,7 @@ describe("public board screen", () => {
     const screen = await getBoardScreen(season, "0");
     expect(screen).toMatchObject({
       state: "ready", boardId: "board", props: {
-        loop: true, theme: "fantasy", initialPosition: 0, focusPlayerId: "second",
+        loop: true, theme: "fantasy", initialPosition: 0, focusPlayerId: "second", rulesHref: "/seasons/old-run/rules",
         players: [
           { seasonPlayerId: "first", effects: [] },
           { seasonPlayerId: "second", effects: [{ key: "ward" }] },

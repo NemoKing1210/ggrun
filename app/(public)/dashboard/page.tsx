@@ -27,6 +27,8 @@ import { GamesHistory } from "@/components/dashboard/GamesHistory";
 import { LiveBadge, LiveFlash, SeasonLiveRefresh } from "@/components/realtime/season-live";
 import { AvatarBadge } from "@/components/ui/AvatarBadge";
 import { DashboardAdventure } from "@/components/dashboard/DashboardAdventure";
+import { withCurrentGames } from "@/components/board/adventure/current-games";
+import { cellGuideSettings } from "@/components/board/cell-guide";
 import { CELL_THEME } from "@/components/board/cell-theme";
 import { EmptyState, PageHeader } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/PageContainer";
@@ -58,7 +60,7 @@ import { offeredGames, type GameChoiceContext } from "@/lib/modules/iee/executor
 import { pickOffers } from "@/lib/modules/catalog/repository";
 import { freeObjectCells } from "@/lib/modules/game/service/objects";
 import { entryChoiceOptions } from "@/lib/modules/iee/use";
-import { getPlayerMoves, getSeasonPlayerForUser } from "@/lib/modules/season/repository/players";
+import { getActiveRolls, getLeaderboard, getPlayerMoves, getSeasonPlayerForUser } from "@/lib/modules/season/repository/players";
 import {
   getActiveSeason,
   getBoardCells,
@@ -174,6 +176,8 @@ export default async function DashboardPage() {
     recentRolls,
     board,
     catalogPreview,
+    boardPlayers,
+    boardRolls,
   ] = await Promise.all([
     getOpenRoll(seasonPlayer.id),
     getPendingRerollForPlayer(seasonPlayer.id),
@@ -182,6 +186,8 @@ export default async function DashboardPage() {
     getRecentRolls(seasonPlayer.id, 12),
     getMainBoard(season.id),
     getCatalogPreview(20),
+    getLeaderboard(season.id),
+    getActiveRolls(season.id),
   ]);
   // A judge's approval of a reroll is a permission the player uses from here.
   const approvedReroll = openRoll ? await getApprovedRerollForRoll(openRoll.id) : null;
@@ -507,7 +513,12 @@ export default async function DashboardPage() {
         seasonSlug={season.slug}
         loop={seasonConfig.success && seasonConfig.data.board.loop}
         theme={resolveBoardTheme(season.config)}
-        cells={cells.map(({ position, cellType, label }) => ({ position, cellType, label }))}
+        cells={cells.map(({ position, cellType, label, config }) => ({ position, cellType, label, config }))}
+        cellSettings={seasonConfig.success ? cellGuideSettings(seasonConfig.data) : undefined}
+        roster={withCurrentGames(boardPlayers.map((p) => ({
+          seasonPlayerId: p.id, username: p.username, displayName: p.displayName, avatarUrl: p.avatarUrl,
+          position: p.position, status: p.status, balancePoints: p.balancePoints, streakPass: p.streakPass, streakDrop: p.streakDrop,
+        })), boardRolls)}
         player={{
           seasonPlayerId: seasonPlayer.id,
           username: user.username,

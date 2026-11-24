@@ -25,6 +25,21 @@ const EXIT_MS = 160; // must match hud-backdrop-out / hud-panel-out durations
 let scrollLocks = 0;
 let savedOverflow = "";
 let savedPaddingRight = "";
+const openPanels: { panel: HTMLElement; opener: HTMLElement | null }[] = [];
+const focusable = "a[href],button,input,select,textarea,summary,[tabindex],[contenteditable=true]";
+
+function trapTab(event: KeyboardEvent, panel: HTMLElement) {
+  const controls = [...panel.querySelectorAll<HTMLElement>(focusable)].filter((el) =>
+    (el.tabIndex >= 0 || (el.matches("summary") && !el.hasAttribute("tabindex"))) &&
+    !el.matches(":disabled, input[type=hidden]") && !el.closest("[hidden], [inert]") &&
+    el.checkVisibility?.({ visibilityProperty: true }) !== false);
+  const active = document.activeElement;
+  const insideControls = controls.some((el) => el === active);
+  if (!insideControls || active === (event.shiftKey ? controls[0] : controls.at(-1))) {
+    event.preventDefault();
+    ((event.shiftKey ? controls.at(-1) : controls[0]) ?? panel).focus();
+  }
+}
 
 function lockBodyScroll(): void {
   if (scrollLocks === 0) {
@@ -100,11 +115,16 @@ export function Modal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Escape
+  // A reward may open over a map reference. Only the top panel owns the keyboard.
   useEffect(() => {
     if (!rendered) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !closing) onClose();
+      const panel = panelRef.current;
+      if (e.defaultPrevented || !panel || openPanels.at(-1)?.panel !== panel) return;
+      if (e.key === "Escape" && !closing) {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "Tab") trapTab(e, panel);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -117,10 +137,25 @@ export function Modal({
     return unlockBodyScroll;
   }, [rendered]);
 
-  // Initial focus
+  // Keep the original opener even when a dialog underneath another one exits first.
   useEffect(() => {
-    if (rendered && !closing) panelRef.current?.focus();
-  }, [rendered, closing]);
+    const panel = panelRef.current;
+    if (!rendered || !panel) return;
+    const entry = { panel, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null };
+    openPanels.push(entry);
+    panel.focus({ preventScroll: true });
+    return () => {
+      const index = openPanels.indexOf(entry);
+      const above = openPanels[index + 1];
+      if (above && panel.contains(above.opener)) above.opener = entry.opener;
+      openPanels.splice(index, 1);
+      if (above || (document.activeElement !== document.body && !panel.contains(document.activeElement))) return;
+      const underlying = openPanels.at(-1)?.panel;
+      const opener = entry.opener;
+      const destination = opener?.isConnected && (!underlying || underlying.contains(opener)) ? opener : underlying;
+      destination?.focus({ preventScroll: true });
+    };
+  }, [rendered]);
 
   if (!rendered) return null;
 

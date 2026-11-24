@@ -7,6 +7,7 @@ import { getSeasonRegistry } from "@/lib/modules/iee/registry";
 import { getActiveRolls, getLeaderboard, getSeasonStats } from "@/lib/modules/season/repository/players";
 import { getBoardCells, getMainBoard } from "@/lib/modules/season/repository/seasons";
 import type { BoardPlayer, BoardRoll } from "./board-view";
+import { cellGuideSettings } from "./cell-guide";
 
 /** Both public routes display the same positions, seasonal rules and participant identities. */
 export async function getBoardScreen(season: Season, requestedCell?: string | string[]) {
@@ -56,13 +57,16 @@ export async function getBoardScreen(season: Season, requestedCell?: string | st
   const requested = typeof requestedCell === "string" && /^\d+$/.test(requestedCell)
     ? Number(requestedCell) : null;
   const initialPosition = cells.find((c) => c.position === requested)?.position;
+  const config = parseSeasonConfig(season.config);
   return {
     state: "ready",
     boardId: board.id,
     props: {
       seasonId: season.id, cells, players, rolls, stats, objects,
       seasonStartedAt: season.startedAt?.toISOString() ?? null,
-      loop: parseSeasonConfig(season.config).board.loop,
+      loop: config.board.loop,
+      cellSettings: cellGuideSettings(config),
+      rulesHref: `/seasons/${encodeURIComponent(season.slug)}/rules`,
       theme: resolveBoardTheme(season.config),
       focusPlayerId: leaderboard.find((p) => p.playerId === viewer?.id)?.id,
       initialPosition,

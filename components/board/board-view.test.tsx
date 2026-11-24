@@ -9,6 +9,7 @@ import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
 
 import { BoardView, CellTypeIcon, type BoardPlayer, type BoardRoll, type BoardStats } from "./board-view";
+import type { CellGuideSettings } from "./cell-guide";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
@@ -72,6 +73,7 @@ const renderBoard = (
     seasonStartedAt?: string | null;
     objects?: BoardObjectView[];
     initialPosition?: number;
+    cellSettings?: CellGuideSettings;
   } = {},
 ) =>
   render(
@@ -81,6 +83,7 @@ const renderBoard = (
         theme="expedition"
         loop={false}
         initialPosition={over.initialPosition}
+        cellSettings={over.cellSettings}
         cells={over.cells ?? cells}
         players={over.players ?? []}
         rolls={over.rolls ?? []}
@@ -272,6 +275,16 @@ describe("BoardView cell details", () => {
     const dialog = await openCell("Toll");
     expect(dialog.textContent).toContain(format(t.board.cell.amount, { n: -5 }));
     expect(dialog.textContent).toContain(format(t.board.adventure.walk, { n: -2 }));
+  });
+
+  it("shows the normalized teleport destination and only the consequences this season enables", async () => {
+    const cellSettings = { size: 5, loop: true, perCellGenre: false, wheels: false, challenges: false };
+    renderBoard({ cellSettings, cells: [cell({ position: 1, cellType: "penalty", label: "Portal", config: { effectKey: "teleport", target: 7, amount: 3, genres: ["RPG"] } })] });
+    const dialog = await openCell("Portal");
+    expect(dialog.textContent).toContain(format(t.board.cell.teleportTarget, { n: 2 }));
+    expect(dialog.textContent).not.toContain(t.board.reference.negativeWheel);
+    expect(dialog.textContent).not.toContain("RPG");
+    expect(dialog.textContent).not.toContain(format(t.board.cell.amount, { n: -3 }));
   });
 
   it("steps to the next cell and disables the edges", async () => {

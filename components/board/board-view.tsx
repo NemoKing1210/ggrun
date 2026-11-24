@@ -5,33 +5,31 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import Link from "next/link";
 import {
-  ArrowLeftIcon,
   ArrowPathIcon,
   ArrowRightIcon,
   Bars3Icon,
   CheckCircleIcon,
   ClockIcon,
   MapIcon,
-  MapPinIcon,
   PuzzlePieceIcon,
   QueueListIcon,
   SignalIcon,
-  SparklesIcon,
   Squares2X2Icon,
   TrophyIcon,
   UserGroupIcon,
   XCircleIcon,
-  XMarkIcon,
 } from "@heroicons/react/24/outline";
 
 import type { BoardCell, GameRoll, SeasonPlayer } from "@/db/schema";
 
 import { AdventureMap, type AdventureMapProps } from "./adventure/AdventureMap";
 import { useBoardJourneys } from "./adventure/use-board-journeys";
+import { withCurrentGames } from "./adventure/current-games";
 import { CELL_THEME } from "./cell-theme";
+import { CellDetailsDialog } from "./CellDetailsDialog";
+import { cellRule, type CellGuideSettings } from "./cell-guide";
 import { CellTypeIcon } from "./CellTypeIcon";
 export { CellTypeIcon } from "./CellTypeIcon";
-import { Modal } from "@/components/ui/Modal";
 import { format } from "@/lib/i18n/format";
 import { useI18n } from "@/lib/i18n/client";
 import { AvatarFallback } from "@/components/ui/AvatarFallback";
@@ -39,10 +37,8 @@ import { AvatarWithPresence } from "@/components/ui/Presence";
 import { BotBadge } from "@/components/ui/BotBadge";
 import { isBotUsername } from "@/lib/shared/utils/bots";
 import { EffectBadges } from "@/components/iee/EffectBadges";
-import { IeeArtTile } from "@/components/iee/IeeArtTile";
 import { IeeIcon } from "@/components/iee/IeeIcon";
 import type { BoardObjectView, EffectBadge } from "@/lib/engine";
-import { getCellEffect } from "@/lib/engine/board/cell-effects/registry";
 
 export type BoardPlayer = {
   seasonPlayerId: string;
@@ -299,17 +295,8 @@ function CellWatermark({ type }: { type: BoardCell["cellType"] }) {
   );
 }
 
-function cellRule(cell: BoardCell) {
-  const cfg = (cell.config ?? {}) as Record<string, unknown>;
-  const key = typeof cfg.effectKey === "string" ? cfg.effectKey : cell.cellType;
-  const numeric = key === "penalty" || key === "bonus"
-    ? getCellEffect(key)({ cell: { ...cell, config: cfg }, landingPosition: cell.position, balancePoints: 0 })
-    : null;
-  return { cfg, key, points: typeof cfg.amount === "number" ? numeric?.balanceDelta : undefined, steps: numeric?.steps };
-}
-
-function MicroEffectBadge({ cell }: { cell: BoardCell }) {
-  const { cfg, key, points } = cellRule(cell);
+function MicroEffectBadge({ cell, settings }: { cell: BoardCell; settings?: CellGuideSettings }) {
+  const { cfg, key, points, target } = cellRule(cell, settings);
   let text: string | null = null;
   let tone = "text-dim border-dim/30 bg-background/60";
   if (points !== undefined) {
@@ -318,8 +305,8 @@ function MicroEffectBadge({ cell }: { cell: BoardCell }) {
       key === "bonus"
         ? "text-emerald-300 border-emerald-600/40 bg-emerald-950/40"
         : "text-red-300 border-red-600/40 bg-red-950/40";
-  } else if (key === "teleport" && typeof cfg.target === "number") {
-    text = `→ ${cfg.target}`;
+  } else if (target !== undefined) {
+    text = `→ ${target}`;
     tone = "text-violet-300 border-violet-500/40 bg-violet-950/40";
   } else if (cell.cellType === "event") {
     text = "!?";
@@ -399,6 +386,8 @@ export function BoardView({
   loop,
   focusPlayerId,
   initialPosition,
+  rulesHref,
+  cellSettings,
   objects = [],
 }: {
   cells: BoardCell[];
@@ -408,6 +397,8 @@ export function BoardView({
   theme: AdventureMapProps["theme"];
   focusPlayerId?: string;
   initialPosition?: number;
+  rulesHref?: string;
+  cellSettings?: CellGuideSettings;
   rolls: BoardRoll[];
   stats: BoardStats;
   seasonStartedAt: string | null;
@@ -418,9 +409,10 @@ export function BoardView({
   const [mode, setMode] = useState<ViewMode>("adventure");
   const [selectedPos, setSelectedPos] = useState<number | null>(null);
   const { journey, positions, complete } = useBoardJourneys({ seasonId, players, enabled: mode === "adventure" });
-  const adventurePlayers = useMemo(() => players.map((p) => ({
+  const rosterWithGames = useMemo(() => withCurrentGames(players, rolls), [players, rolls]);
+  const adventurePlayers = useMemo(() => rosterWithGames.map((p) => ({
     ...p, position: positions.get(p.seasonPlayerId) ?? p.position,
-  })), [players, positions]);
+  })), [rosterWithGames, positions]);
   const openerRef = useRef<HTMLElement | null>(null);
   const selectCell = (position: number) => {
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -540,16 +532,6 @@ export function BoardView({
   const rows: BoardCell[][] = [];
   for (let i = 0; i < cells.length; i += cols) rows.push(cells.slice(i, i + cols));
 
-  const selectedIndex =
-    selectedPos === null ? -1 : cells.findIndex((c) => c.position === selectedPos);
-  const selected = selectedIndex >= 0 ? cells[selectedIndex] : null;
-
-  const stepSelection = (delta: 1 | -1) => {
-    if (selectedIndex < 0) return;
-    const nextIndex = Math.min(cells.length - 1, Math.max(0, selectedIndex + delta));
-    setSelectedPos(cells[nextIndex].position);
-  };
-
   return (
     <MotionConfig reducedMotion="user">
       <BoardTimes>
@@ -577,7 +559,7 @@ export function BoardView({
               className="hidden size-1 bg-amber sm:inline-block [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]"
               aria-hidden
             />
-            {t.board.view.hint}
+            {mode === "adventure" ? t.board.view.adventureHint : t.board.view.hint}
           </span>
         </div>
 
@@ -588,6 +570,7 @@ export function BoardView({
             players={adventurePlayers}
             loop={loop}
             theme={theme}
+            rulesHref={rulesHref}
             objects={objects}
             focusPlayerId={focusPlayerId}
             initialPosition={initialPosition}
@@ -703,7 +686,7 @@ export function BoardView({
 
                                 {/* micro badge centered if special */}
                                 <span className="pointer-events-none absolute left-1/2 top-[46%] hidden -translate-x-1/2 -translate-y-1/2 sm:inline-flex">
-                                  {isSpecial ? <MicroEffectBadge cell={cell} /> : null}
+                                  {isSpecial ? <MicroEffectBadge cell={cell} settings={cellSettings} /> : null}
                                 </span>
 
                                 {/* position */}
@@ -776,7 +759,7 @@ export function BoardView({
                           <span className="min-w-0 flex-1 truncate text-sm">
                             {cell.label ?? t.core.cellTypes[cell.cellType]}
                           </span>
-                          {isSpecial ? <MicroEffectBadge cell={cell} /> : null}
+                          {isSpecial ? <MicroEffectBadge cell={cell} settings={cellSettings} /> : null}
                           {objectAt[cell.position] ? <ObjectMarker object={objectAt[cell.position]!} className="size-6" /> : null}
                           {here.length > 0 ? (
                             <CellAvatarStack occupants={here} ghosts={flying} />
@@ -1043,231 +1026,11 @@ export function BoardView({
           />
         ))}
 
-        {/* Cell details modal */}
-        <Modal
-          open={selectedPos !== null}
-          onClose={closeCell}
-          labelledBy="cell-detail-modal"
-        >
-          <AnimatePresence mode="wait" initial={false}>
-            {selected ? (
-              <motion.div
-                key={selected.position}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-              >
-                {(() => {
-                  const theme = CELL_THEME[selected.cellType];
-                  const here = byPosition[selected.position] ?? [];
-                  const { cfg, key, points, steps } = cellRule(selected);
-                  let effect = t.board.cell.noEffect;
-                  if (points !== undefined || steps !== undefined) {
-                    const terms: string[] = [];
-                    if (points !== undefined) terms.push(format(t.board.cell.amount, { n: points }));
-                    if (steps !== undefined) terms.push(format(t.board.adventure.walk, { n: steps > 0 ? `+${steps}` : steps }));
-                    effect = terms.join(" · ");
-                  } else if (key === "teleport" && typeof cfg.target === "number") {
-                    effect = format(t.board.cell.teleportTarget, { n: cfg.target });
-                  } else if (typeof cfg.effectKey === "string") {
-                    effect = format(t.board.cell.effectKey, { key: cfg.effectKey });
-                  }
-                  const isSpecial = selected.cellType !== "normal";
-                  return (
-                    <>
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`inline-flex size-7 items-center justify-center border bg-raised [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${theme.box}`}
-                            >
-                              <CellTypeIcon type={selected.cellType} className="size-4" />
-                            </span>
-                            <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
-                              #{String(selected.position).padStart(2, "0")} ·{" "}
-                              {t.core.cellTypes[selected.cellType]}
-                            </span>
-                            {isSpecial ? (
-                              <span
-                                className={`size-1.5 ${theme.dot} [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]`}
-                                aria-hidden
-                              />
-                            ) : null}
-                          </div>
-                          <h3
-                            id="cell-detail-modal"
-                            className="mt-2 truncate font-display text-xl uppercase tracking-wide"
-                          >
-                            {selected.label ?? t.core.cellTypes[selected.cellType]}
-                          </h3>
-                          <p className="mt-1 text-sm leading-relaxed text-dim">
-                            {t.board.descriptions[selected.cellType]}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={closeCell}
-                          className="hud-btn shrink-0 !px-2 !py-1.5"
-                          aria-label="Close"
-                        >
-                          <XMarkIcon className="h-4 w-4" aria-hidden />
-                        </button>
-                      </div>
-
-                      <div
-                        className={`mt-4 border p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] ${isSpecial ? theme.box : "border-dim/30 bg-background/40"}`}
-                      >
-                        <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-dim">
-                          <SparklesIcon className="size-3.5" aria-hidden />
-                          {t.board.cell.effect}
-                        </div>
-                        <div
-                          className={`mt-1.5 inline-flex items-center gap-2 border px-2.5 py-1 font-mono text-sm font-semibold [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${isSpecial ? "border-current/20 bg-background/40 text-amber" : "border-dim/30 bg-raised text-foreground"}`}
-                        >
-                          {isSpecial ? (
-                            <CellTypeIcon
-                              type={selected.cellType}
-                              className="size-3.5 opacity-70"
-                            />
-                          ) : null}
-                          {effect}
-                        </div>
-                        {selected.cellType === "penalty" || selected.cellType === "bonus" ? (
-                          <p className="mt-2 font-mono text-[11px] leading-relaxed text-dim">
-                            {selected.cellType === "penalty"
-                              ? "Stepping here drains points."
-                              : "Grants bonus points on landing."}
-                          </p>
-                        ) : null}
-                      </div>
-
-                      {/* What stands on the cell (wave D, spec §6.18): the object, what it does, whose it is. */}
-                      {objectAt[selected.position]
-                        ? (() => {
-                            const object = objectAt[selected.position]!;
-                            const owner = object.owner;
-                            return (
-                              <div className="mt-4 border border-dim/30 bg-background/40 p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-                                <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-dim">
-                                  <MapPinIcon className="size-3.5" aria-hidden />
-                                  {t.board.cell.object}
-                                </div>
-                                <div className="mt-2 flex items-start gap-2.5">
-                                  <IeeArtTile kind="item" entryKey={object.key} glyph={object.glyph} art={object.art} polarity={object.polarity} size="sm" />
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-sm font-semibold text-foreground">{object.name[locale] || object.name.ru}</p>
-                                    <p className="mt-0.5 text-xs leading-relaxed text-dim">{object.ruleText[locale] || object.ruleText.ru}</p>
-                                    <p className="mt-1.5 font-mono text-[10px] tracking-wide text-dim">
-                                      {owner ? (
-                                        <Link href={`/players/${owner.username}`} className="hover:text-amber hover:underline">
-                                          {format(t.board.cell.objectBy, { name: owner.displayName ?? owner.username })}
-                                        </Link>
-                                      ) : (
-                                        t.board.cell.objectByGone
-                                      )}
-                                    </p>
-                                  </div>
-                                </div>
-                                <p className="mt-2 text-xs leading-relaxed text-dim">{t.board.cell.objectHint}</p>
-                              </div>
-                            );
-                          })()
-                        : null}
-
-                      <div className="mt-4">
-                        <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-dim">
-                          <UserGroupIcon className="size-3.5" aria-hidden />
-                          {t.board.cell.occupants}
-                          <span className="ml-auto font-mono text-[10px] text-amber">
-                            {here.length} on cell
-                          </span>
-                        </div>
-                        {here.length === 0 ? (
-                          <p className="mt-2 border border-dashed border-dim/20 bg-background/30 px-3 py-4 text-center text-sm text-dim">
-                            {t.board.cell.nobody}
-                          </p>
-                        ) : (
-                          <ul className="mt-2 flex flex-col divide-y divide-dim/20 border border-dim/30 bg-background/20 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-                            {here.map((p) => (
-                              <li key={p.username} className="flex items-center gap-3 p-2.5">
-                                <AvatarWithPresence
-                                  lastSeenAt={p.lastSeenAt}
-                                  size="sm"
-                                  locale={locale}
-                                  href={`/players/${p.username}`}
-                                >
-                                  <Avatar {...p} />
-                                </AvatarWithPresence>
-                                <div className="min-w-0 flex-1">
-                                  <Link
-                                    href={`/players/${p.username}`}
-                                    className="block truncate font-mono text-xs font-semibold text-amber hover:underline"
-                                  >
-                                    {p.displayName ?? p.username}
-                                  </Link>
-                                  <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] uppercase tracking-widest text-dim">
-                                    <span className="border border-dim/30 bg-raised px-1 py-0.5 leading-none [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]">
-                                      {(t.core.playerStatuses as Record<string, string>)[p.status]}
-                                    </span>
-                                    <span>
-                                      {t.board.cell.balance}:{" "}
-                                      <span className="text-foreground">{p.balancePoints}</span>
-                                    </span>
-                                    {p.streakPass > 0 ? (
-                                      <span
-                                        className="inline-flex items-center gap-0.5 text-emerald-400"
-                                        title={t.board.cell.streakPass}
-                                      >
-                                        <CheckCircleIcon className="size-3" />×{p.streakPass}
-                                      </span>
-                                    ) : null}
-                                    {p.streakDrop > 0 ? (
-                                      <span
-                                        className="inline-flex items-center gap-0.5 text-danger"
-                                        title={t.board.cell.streakDrop}
-                                      >
-                                        <XCircleIcon className="size-3" />×{p.streakDrop}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-
-                      <div className="mt-5 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => stepSelection(-1)}
-                          disabled={selectedIndex <= 0}
-                          className="hud-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                        >
-                          <ArrowLeftIcon className="h-3.5 w-3.5" aria-hidden />
-                          {t.board.cell.prevCell}
-                        </button>
-                        <span className="font-mono text-[11px] tracking-widest text-dim">
-                          {selectedIndex + 1} / {cells.length}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => stepSelection(1)}
-                          disabled={selectedIndex >= cells.length - 1}
-                          className="hud-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                        >
-                          {t.board.cell.nextCell}
-                          <ArrowRightIcon className="h-3.5 w-3.5" aria-hidden />
-                        </button>
-                      </div>
-                    </>
-                  );
-                })()}
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-        </Modal>
+        <CellDetailsDialog
+          cells={cells} position={selectedPos} settings={cellSettings} objects={objects}
+          players={mode === "adventure" ? adventurePlayers : rosterWithGames}
+          onChange={setSelectedPos} onClose={closeCell}
+        />
       </div>
       </BoardTimes>
     </MotionConfig>

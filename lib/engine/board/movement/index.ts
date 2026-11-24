@@ -6,7 +6,7 @@ import type {
   SeasonConfig,
 } from "../../types";
 
-export function normalizePosition(position: number, board: SeasonConfig["board"]): number {
+export function normalizePosition(position: number, board: Pick<SeasonConfig["board"], "size" | "loop">): number {
   const { size, loop } = board;
   if (!loop) {
     return Math.min(Math.max(position, 0), size - 1);
