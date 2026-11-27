@@ -60,14 +60,7 @@ export function generateBoardCells(
     const cfg: Record<string, unknown> = {};
     if (type === "bonus") cfg.amount = 2 + Math.floor(rng() * 3); // 2-4
     if (type === "penalty") cfg.amount = 2 + Math.floor(rng() * 3);
-    if (type === "teleport" && size > 3) {
-      // random target not too close
-      let target: number;
-      do {
-        target = Math.floor(rng() * size);
-      } while (Math.abs(target - pos) < 3);
-      cfg.target = target;
-    }
+    if (type === "teleport" && size > 3) cfg.target = teleportTarget(pos, size, rng);
 
     cells.push({
       position: pos,
@@ -78,6 +71,19 @@ export function generateBoardCells(
   }
 
   return cells;
+}
+
+/** Prefer a jump of three or more cells; on a short board the far end is the longest jump. */
+function teleportTarget(position: number, size: number, rng: () => number): number {
+  const draw = Math.floor(rng() * size);
+  if (Math.abs(draw - position) >= 3) return draw;
+  const leftCount = Math.max(0, position - 2);
+  const rightStart = Math.min(size, position + 3);
+  const eligible = leftCount + size - rightStart;
+  if (eligible === 0) return position >= (size - 1) / 2 ? 0 : size - 1;
+  // Sample directly from the two eligible ranges, including with a fixed simulator RNG.
+  const index = Math.floor(rng() * eligible);
+  return index < leftCount ? index : rightStart + index - leftCount;
 }
 
 function shuffle<T>(arr: T[], rng: () => number): T[] {

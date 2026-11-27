@@ -1,3 +1,17 @@
+/** Both season forms submit the same visual settings. Missing fields allow a clone or legacy edit to inherit them. */
+export function readMapFields(form: FormData): { visualTheme?: string; route?: unknown } | { error: "formConfigInvalidJson" } {
+  const fields: { visualTheme?: string; route?: unknown } = {};
+  if (form.has("board_visualTheme")) fields.visualTheme = String(form.get("board_visualTheme"));
+  if (form.has("board_route")) {
+    try {
+      fields.route = JSON.parse(String(form.get("board_route"))) as unknown;
+    } catch {
+      return { error: "formConfigInvalidJson" };
+    }
+  }
+  return fields;
+}
+
 export function parseSeasonSettingsForm(formData: FormData): {
   config: unknown;
   rulesMd?: string | null;
@@ -15,6 +29,8 @@ export function parseSeasonSettingsForm(formData: FormData): {
   let config: unknown;
 
   if (structured === "1") {
+    const map = readMapFields(formData);
+    if ("error" in map) return { config: null, rulesMd, error: map.error };
     const parseIntOrNull = (key: string): number | null => {
       const v = formData.get(key);
       if (v === null || String(v).trim() === "") return null;
@@ -87,7 +103,7 @@ export function parseSeasonSettingsForm(formData: FormData): {
         resetBalanceAfterUse: parseBool("points_resetBalanceAfterUse", true),
       },
       board: {
-        ...(formData.has("board_visualTheme") ? { visualTheme: String(formData.get("board_visualTheme")) } : {}),
+        ...map,
         size: parseIntOr("board_size", 40),
         loop: parseBool("board_loop", false),
         bonusCount: parseIntOr("board_bonusCount", 4),

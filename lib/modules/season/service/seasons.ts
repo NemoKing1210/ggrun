@@ -21,7 +21,7 @@ import { generateSeasonTitle } from "@/lib/shared/utils/season-names";
 import { logAdminAction, logEvent } from "@/lib/infrastructure/events";
 import { log } from "@/lib/infrastructure/logger";
 import { notifySeasonParticipants } from "@/lib/modules/notifications/service";
-import { DEFAULT_SEASON_CONFIG, SeasonConfigSchema } from "@/lib/engine";
+import { BoardConfigSchema, DEFAULT_SEASON_CONFIG, SeasonConfigSchema } from "@/lib/engine";
 import {
   boardMatchesConfig,
   boardShapeChanged,
@@ -64,6 +64,11 @@ export const createSeasonSchema = z.object({
   cloneBoardFromSeasonId: z.string().uuid().optional(),
 });
 
+function submittedBoard(config: unknown): Record<string, unknown> {
+  if (!config || typeof config !== "object" || !("board" in config)) return {};
+  return config.board && typeof config.board === "object" ? config.board as Record<string, unknown> : {};
+}
+
 export async function createSeason(input: unknown): Promise<string> {
   const actor = await requireStaff();
   const raw = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
@@ -90,51 +95,36 @@ export async function createSeason(input: unknown): Promise<string> {
 
   const parsed = createSeasonSchema.parse({ ...raw, title, slug });
   const created = await db.transaction(async (tx) => {
+    const source = parsed.cloneBoardFromSeasonId
+      ? await tx.query.seasons.findFirst({ where: eq(seasons.id, parsed.cloneBoardFromSeasonId) })
+      : undefined;
+    const sourceBoard = source && await tx.query.boards.findFirst({ where: eq(boards.seasonId, source.id) });
+    const sourceCells = sourceBoard
+      ? await tx.select().from(boardCells).where(eq(boardCells.boardId, sourceBoard.id)).orderBy(boardCells.position)
+      : null;
+    let config = parsed.config;
+    if (source) {
+      const sourceSettings = BoardConfigSchema.parse(submittedBoard(source.config));
+      const base = config ?? DEFAULT_SEASON_CONFIG;
+      // Only the board is cloned. A missing source board still supplies its visual settings.
+      const inherited = sourceCells ? sourceSettings : { visualTheme: sourceSettings.visualTheme, route: sourceSettings.route };
+      config = { ...base, board: BoardConfigSchema.parse({
+        ...inherited, ...submittedBoard(raw.config),
+        ...(sourceCells?.length ? { size: sourceCells.length } : {}),
+        regenerateOnSave: false,
+      }) };
+    }
     const [season] = await tx
       .insert(seasons)
-      .values({ slug: parsed.slug, title: parsed.title, config: parsed.config ?? {} })
+      .values({ slug: parsed.slug, title: parsed.title, config: config ?? {} })
       .returning({ id: seasons.id });
 
-    let boardSourceId: string | null = null;
-    if (parsed.cloneBoardFromSeasonId) {
-      const src = await tx.query.seasons.findFirst({ where: eq(seasons.id, parsed.cloneBoardFromSeasonId) });
-      if (src) {
-        const srcBoards = await tx.query.boards.findFirst({ where: eq(boards.seasonId, src.id) });
-        boardSourceId = srcBoards?.id ?? null;
-      }
-    }
-
-    if (boardSourceId) {
-      const [newBoard] = await tx.insert(boards).values({ seasonId: season!.id }).returning({ id: boards.id });
-      const srcCells = await tx.select().from(boardCells).where(eq(boardCells.boardId, boardSourceId)).orderBy(boardCells.position);
-      if (srcCells.length > 0) {
-        await tx.insert(boardCells).values(
-          srcCells.map((c) => ({
-            boardId: newBoard!.id,
-            position: c.position,
-            cellType: c.cellType,
-            label: c.label,
-            config: c.config,
-          })),
-        );
-      }
-    } else {
-      const [newBoard] = await tx.insert(boards).values({ seasonId: season!.id }).returning({ id: boards.id });
-      // Build the board from the season's own config. Using a flat 40-cell
-      // board here used to strand every bonus/penalty/teleport/event count the
-      // admin set: the config stored them, the board never had them.
-      const cells = generateBoardCells(parsed.config ?? DEFAULT_SEASON_CONFIG);
-      if (cells.length > 0) {
-        await tx.insert(boardCells).values(
-          cells.map((c) => ({
-            boardId: newBoard!.id,
-            position: c.position,
-            cellType: c.cellType,
-            label: c.label,
-            config: c.config,
-          })),
-        );
-      }
+    const [newBoard] = await tx.insert(boards).values({ seasonId: season!.id }).returning({ id: boards.id });
+    const cells = sourceCells ?? generateBoardCells(config ?? DEFAULT_SEASON_CONFIG);
+    if (cells.length) {
+      await tx.insert(boardCells).values(cells.map(({ position, cellType, label, config: cellConfig }) => ({
+        boardId: newBoard!.id, position, cellType, label, config: cellConfig,
+      })));
     }
     return season!;
   });
@@ -280,8 +270,9 @@ export async function updateSeasonSettings(input: {
   const rawInput = input.config as Record<string, unknown> | null;
   const ieeOmitted =
     typeof rawInput !== "object" || rawInput === null || !("iee" in rawInput);
-  const rawBoard = rawInput?.board;
-  const themeOmitted = !rawBoard || typeof rawBoard !== "object" || !("visualTheme" in rawBoard);
+  const rawBoard = submittedBoard(rawInput);
+  const themeOmitted = !("visualTheme" in rawBoard);
+  const routeOmitted = !("route" in rawBoard);
   const catalogSave = await db.transaction(async (tx): Promise<CatalogSave | null> => {
     const [before] = await tx
       .select({ status: seasons.status, config: seasons.config })
@@ -289,12 +280,14 @@ export async function updateSeasonSettings(input: {
       .where(eq(seasons.id, input.seasonId))
       .limit(1);
 
-    if ((ieeOmitted || themeOmitted) && before) {
-      const prev = SeasonConfigSchema.safeParse(before.config);
-      if (prev.success) {
-        if (ieeOmitted) config = { ...config, iee: prev.data.iee };
-        if (themeOmitted) config = { ...config, board: { ...config.board, visualTheme: prev.data.board.visualTheme } };
-      }
+    const previous = before && SeasonConfigSchema.safeParse(before.config);
+    if (previous?.success) {
+      const old = previous.data;
+      config = { ...config, board: {
+        ...config.board,
+        ...(themeOmitted && { visualTheme: old.board.visualTheme }),
+        ...(routeOmitted && old.board.route && { route: old.board.route }),
+      }, ...(ieeOmitted && { iee: old.iee }) };
     }
 
     await tx.update(seasons).set({ config, ...(input.rulesMd !== undefined ? { rulesMd: input.rulesMd } : {}) }).where(eq(seasons.id, input.seasonId));
@@ -314,14 +307,15 @@ export async function updateSeasonSettings(input: {
     // the admin explicitly asks to regenerate — players stand on those cells.
     let autoRegenerate = false;
     if (before?.status === "draft") {
-      const prev = SeasonConfigSchema.safeParse(before.config);
-      const prevBoard = prev.success ? prev.data.board : null;
+      const prevBoard = previous?.success ? previous.data.board : null;
+      const presentationChanged = prevBoard && (prevBoard.visualTheme !== config.board.visualTheme ||
+        JSON.stringify(prevBoard.route) !== JSON.stringify(config.board.route));
       if (boardShapeChanged(prevBoard, config.board)) {
         autoRegenerate = true;
-      } else if (boardId) {
+      } else if (boardId && !presentationChanged) {
         const rows = await tx.select({ cellType: boardCells.cellType }).from(boardCells).where(eq(boardCells.boardId, boardId));
         autoRegenerate = !boardMatchesConfig(config, rows.map((r) => r.cellType));
-      } else {
+      } else if (!boardId) {
         autoRegenerate = true;
       }
     }

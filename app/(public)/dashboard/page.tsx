@@ -513,6 +513,7 @@ export default async function DashboardPage() {
         seasonSlug={season.slug}
         loop={seasonConfig.success && seasonConfig.data.board.loop}
         theme={resolveBoardTheme(season.config)}
+        route={seasonConfig.success ? seasonConfig.data.board.route : undefined}
         cells={cells.map(({ position, cellType, label, config }) => ({ position, cellType, label, config }))}
         cellSettings={seasonConfig.success ? cellGuideSettings(seasonConfig.data) : undefined}
         roster={withCurrentGames(boardPlayers.map((p) => ({

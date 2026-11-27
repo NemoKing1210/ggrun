@@ -17,7 +17,7 @@ import { log } from "@/lib/infrastructure/logger";
 
 import { revalidateAdmin, toError } from "@/lib/use-cases/admin/actions/helpers";
 import type { AdminFormState } from "@/lib/use-cases/admin/actions/types";
-import { parseSeasonSettingsForm } from "./form";
+import { parseSeasonSettingsForm, readMapFields } from "./form";
 export async function createSeasonAction(
   _prev: AdminFormState,
   formData: FormData,
@@ -25,10 +25,13 @@ export async function createSeasonAction(
   const actor = await getCurrentUser();
   let createdId: string | null = null;
   try {
+    const map = readMapFields(formData);
+    if ("error" in map) return { error: errorText((await getT()).t.core.errors, map.error) };
     const id = await createSeason({
       title: formData.get("title"),
       slug: formData.get("slug"),
       cloneBoardFromSeasonId: String(formData.get("cloneFrom") || "") || undefined,
+      ...(Object.keys(map).length ? { config: { board: map } } : {}),
     });
     log.info("season.create", { actorId: actor?.id ?? null, seasonId: id });
     revalidateAdmin();

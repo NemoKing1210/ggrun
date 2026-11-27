@@ -65,6 +65,7 @@ export async function getBoardScreen(season: Season, requestedCell?: string | st
       seasonId: season.id, cells, players, rolls, stats, objects,
       seasonStartedAt: season.startedAt?.toISOString() ?? null,
       loop: config.board.loop,
+      route: config.board.route,
       cellSettings: cellGuideSettings(config),
       rulesHref: `/seasons/${encodeURIComponent(season.slug)}/rules`,
       theme: resolveBoardTheme(season.config),

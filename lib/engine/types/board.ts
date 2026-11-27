@@ -5,6 +5,16 @@ export const BOARD_VISUAL_THEMES = ["auto", "expedition", "fantasy"] as const;
 export type BoardVisualTheme = (typeof BOARD_VISUAL_THEMES)[number];
 export type BoardTheme = Exclude<BoardVisualTheme, "auto">;
 
+export type BiomeSlot = 0 | 1 | 2 | 3;
+export type RouteTemplate = "trail" | "highlands" | "waterways";
+
+/** An illustrated route. Slots select the corresponding landscape in either world. */
+export interface BoardRoute {
+  template: RouteTemplate;
+  stopsPerSector: number;
+  biomes: { slot: BiomeSlot; weight: number }[];
+}
+
 /** Cell types for MVP (PLAN.md 6.2), extensible via cell `config` JSONB. */
 export type CellType =
   | "start"

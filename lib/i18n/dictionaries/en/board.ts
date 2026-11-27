@@ -16,6 +16,8 @@ export const board = {
     },
   },
   adventure: {
+    biomes: "Biomes along the route",
+    playerAt: "{name} is on cell {n}",
     follow: "Follow a player",
     themeLabel: "Map setting",
     themeHint: "Automatic follows the season’s required game categories. Choose a setting for a hand-picked catalogue.",
@@ -59,6 +61,25 @@ export const board = {
     occupants: "Players: {n}",
     object: "Board object: {name}",
     landing: "Landing: {type}"
+  },
+  routeEditor: {
+    title: "Map template",
+    preview: "Route preview",
+    totals: "{cells} cells · {sectors} sectors",
+    tune: "Customize the route",
+    stops: "Cells per sector",
+    stopsHint: "Maximum number of cells shown together on the map.",
+    biomesHint: "Choose the biomes in travel order. A larger share gives a biome more of the route.",
+    share: "Share",
+    weight: "Route share for {name}",
+    earlier: "Move {name} earlier",
+    later: "Move {name} later",
+    restore: "Restore template settings",
+    templates: {
+      trail: { name: "Grand tour", description: "Explore all four biomes in turn." },
+      highlands: { name: "Highland crossing", description: "A woodland approach and a long mountain crossing." },
+      waterways: { name: "Waterways", description: "Start in the marsh and follow the water to the final stretch." },
+    },
   },
   reference: {
     eventChallenge: "Landing here can assign an available season challenge.",

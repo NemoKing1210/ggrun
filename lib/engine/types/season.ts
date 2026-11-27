@@ -16,6 +16,8 @@ export interface SeasonConfig {
   };
   board: {
     visualTheme: import("./board").BoardVisualTheme;
+    /** Absent on seasons that use the original six-stop sector allocation. */
+    route?: import("./board").BoardRoute;
     size: number;
     loop: boolean;
     bonusCount: number;

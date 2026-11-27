@@ -383,6 +383,7 @@ export function BoardView({
   seasonStartedAt,
   seasonId,
   theme,
+  route,
   loop,
   focusPlayerId,
   initialPosition,
@@ -395,6 +396,7 @@ export function BoardView({
   seasonId: string;
   loop: boolean;
   theme: AdventureMapProps["theme"];
+  route?: AdventureMapProps["route"];
   focusPlayerId?: string;
   initialPosition?: number;
   rulesHref?: string;
@@ -570,6 +572,7 @@ export function BoardView({
             players={adventurePlayers}
             loop={loop}
             theme={theme}
+            route={route}
             rulesHref={rulesHref}
             objects={objects}
             focusPlayerId={focusPlayerId}

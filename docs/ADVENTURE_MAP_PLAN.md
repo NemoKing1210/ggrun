@@ -1,6 +1,6 @@
 # Adventure map implementation plan
 
-GGRun's board will become a fixed-camera, isometric expedition. A player finishing a game in their HQ will see their token travel between recognizable places and understand what happened on arrival. A spectator opening the board will see the same geography, the current positions and the outcomes the season makes public.
+GGRun presents the season board as an illustrated route. A player finishing a game in their HQ sees their token travel between landmarks and can inspect the result on arrival. Spectators see the same geography, current positions and the outcomes the season makes public.
 
 ## Implemented season settings
 
@@ -8,7 +8,11 @@ The public board, season archive and player HQ share two illustrated settings. H
 
 ![The fantasy board in the running application, showing the dwarven forge and cells 11 to 16](./adventure-map-preview.jpg)
 
-The first production art set uses eight ImageGen landscape plates. Each WebP is cropped from a two-by-two source sheet and loaded when its sector is displayed. Numbers, routes, tokens and object symbols are separate interactive layers. Assets are stored in [the adventure artwork directory](../public/adventure/). Editable 3D models would be a separate art production step.
+Hosts choose the world and route when creating a draft or in the board settings of an existing season. Grand tour visits all four biomes. Highland crossing gives the mountain biome a longer stretch. Waterways begins in the marsh. Hosts can include or remove a biome, move it earlier or later, set its relative share, and choose a maximum of three to six stops per sector. The preview and the playable board calculate the same cell ranges. Each number still refers to the season's actual cell.
+
+![Season creation with the Waterways template customized to visit the Moonlit Mire and High Citadel](./adventure-map-editor.jpg)
+
+Each of the eight illustrated biomes has a distinct colour, landmark silhouette and navigation symbol. The current sector loads one 35–54 KB WebP. The numbers, road, tokens and objects are independent interactive layers. [Adventure artwork](../public/adventure/)
 
 | Expedition | Fantasy |
 | --- | --- |
@@ -21,13 +25,14 @@ The first production art set uses eight ImageGen landscape plates. Each WebP is 
 
 - A participant and a spectator followed the same development season in separate browser sessions. A confirmed walk to a teleport ended at cell 12 in both views and in the saved player position.
 - A second turn waited for a judge. Approval produced one saved move. The player received the private reward and the public board respected the season's visibility setting.
-- At a 360 CSS pixel viewport, the fantasy map fitted the page. The teleport inspector showed its destination, and sector navigation moved from the grove into the forge. Each sector's WebP is 97–137 KB. Frame times on a physical Android device remain to be measured.
+- On the illustrated fantasy map, each biome button navigated to its labelled cell range at widths of 320 and 360 CSS pixels. The stops remained in view and the cell reference still opened by touch or keyboard. Frame times on a physical Android device remain to be measured.
+- A host created a 40-cell fantasy route in the Russian editor. The preview assigned cells 0–24 to the Moonlit Mire and 25–39 to the High Citadel. Opening the first and last cell of each biome on the public board showed the same boundaries. The host then changed to Highland crossing and cloned the season. Both boards retained all 40 cell definitions and the clone opened at the new first biome.
 
-## The first playable scene
+## Original pilot concept
 
 ![Concept frame of the pine pass and quarry connected by a single road over a bridge](./adventure-map-concept.webp)
 
-This static ImageGen concept sets the camera, materials and landmark scale for the pilot. It shows five stops from a proposed 12-stop section of a 40-cell season. Production terrain will export separately from the markers, token and supply icon.
+The original ImageGen concept established the camera and landmark scale. The illustrated production maps above use flat colour fields, larger silhouettes and a clearer road.
 
 A timber road leaves a pine pass. A radio mast stands above the last switchback. Below it, the same road crosses a service bridge and opens onto the terraced wall of a quarry. The player is on cell 8. In the pilot, the server confirms a four-cell forward move to the supply point on cell 12. The token follows the road across the bridge. The outline of cell 12 lights up on arrival. If the server awards an item, its icon and name appear where the player can read them. On another turn a shield can absorb a penalty. That landing needs its own visual and text, so a player can tell that the shield worked.
 
@@ -35,7 +40,7 @@ The bridge marks a change of place. Cell rules, inventory and status come from t
 
 ## Art direction and rendering
 
-Use modular WebP landscapes with an orthographic camera, consistent lighting and baked shadows. The browser composes the terrain, a vector route and interactive HTML markers in the same coordinate space. This fits a game with fixed stops and no camera rotation, and lets us spend detail on the places players pass. React and the existing Framer Motion integration handle interaction and playback.
+Use a fixed elevated camera, a small palette for each biome, broad graphic shadows and a clear light road. Check the landmark at thumbnail size. The browser composes the WebP terrain, vector route and interactive HTML markers in the same coordinate space. React and Framer Motion handle interaction and playback.
 
 | Biome | How players recognize it | Route and landmark |
 | --- | --- | --- |
@@ -81,18 +86,18 @@ Create a single stylized-concept art direction frame for GGRun's planned adventu
 </details>
 
 <details>
-<summary>ImageGen production prompts for the two landscape sheets</summary>
+<summary>ImageGen production direction for the illustrated maps</summary>
 
-Both sheets used this shared direction.
+Two 2×2 sheets supply the eight sector illustrations. The crop for each sector is 836×470. The browser overlays a road stroke, independently focusable stops and moving tokens. The road anchors and landmark pins were measured on the final artwork.
 
-> Environment art atlas, exactly four rectangular 16:9 landscape panels in a precise 2 by 2 contact sheet, edge to edge meeting at exact center coordinates, equal sizes, no gutters or borders. This asset is cropped into four separate scenic images for a premium isometric adventure board. Each panel is full bleed and has the SAME fixed orthographic aerial viewpoint (looking down at ~52 degrees, no sky or horizon), consistent scale, fully modelled physically based offline 3D render, crisp silhouettes, subtle filmic bounce and raking daylight, fine natural texture with clear broad forms. Each panel shows ONE wide connected walkable road traversing from left edge at 66% height to right edge at 37% height, with gentle natural bends; an uninterrupted passage through the middle of composition, enough quiet space along it for six interactive markers to be added later. The landmarks mainly occupy the upper half; keep road clearly visible. Scenic thumbnails should immediately read as different places. Textless illustration ONLY, no game UI, text, icons, numbers, pawn, board squares, dashed trails, frame or divider. No fake diorama platform or void.
+> Create one game-production environment art sprite atlas: a widescreen 16:9 sheet divided into exactly FOUR equal rectangular landscape panels, two columns by two rows. Quadrants abut exactly at the half-width and half-height. NO margins, borders, dividers, words, icons, UI, pins, numbers, arrows or characters. Each quadrant is a standalone full-bleed illustration to crop. Visual direction: modern illustrated adventure board game, friendly graphic and slightly cartoonish. Chunky, beautifully composed shapes, editorial screen-printed poster quality, cut-paper profiles, restrained 5–7 colours per panel, decisive silhouettes and precise simple shapes, two flat shadow tones, clean soft daylight. Almost no texture. No realism, gradients, gritty terrain, studio 3D render, heavy outlines or an abundance of tiny props. Orthographic high birds-eye three-quarter view, NO sky/horizon; a map, not a front-facing postcard. Each panel has a generously broad, flat, pale warm sand-coloured playable path going ALL the way from the LEFT edge at 74% image height, to the RIGHT edge at 34%. It must always pass approximately through x/y 8/74,25/67,42/58,58/51,75/43,92/35 percent of that panel. Mild natural curves, no other paths. Route remains absolutely unbroken with the player crossing bridges on the diagonal when relevant. Keep the road's edges uncluttered. One iconic chunky unmistakable landmark in each panel upper half well above road, generous quiet negative space and big terrain shapes. Fields of cool and warm colour must let someone immediately recognize each biome even as 120px thumbnail.
 
-Expedition used the following setting.
+**Expedition**
 
-> Contemporary remote expedition through beautiful rugged terrain. TOP LEFT: old slender radio mast and its shack at a switchback in a forest of dark green pines, warm afternoon light, rocky ridge. TOP RIGHT: terraced limestone quarry, a rust orange gantry crane and stacked cut stone above a service road crossing a short timber and steel bridge. BOTTOM LEFT: wetlands, sage reeds, blue water reflecting the sky, timber causeway and old corrugated pump house. BOTTOM RIGHT: industrial waterfront with lock gates, a control house and faded yellow steel, a broad concrete towpath. Mature muted olive and cool grey palette, warm sunlight. No sky and no fantasy motifs.
+> All FOUR panels depict a contemporary exploration trail, each with different light, hue and landmark. TOP LEFT: moss/forest green PINE RIDGE, overlapping simplified angular conifers like paper-cut arrowheads, a single slim coral RED radio mast on a rocky ledge above the road. TOP RIGHT: warm ochre/terracotta LIMESTONE QUARRY, boldly stepped cliff terraces cut like geometric stairs, single burnt orange gantry crane silhouetted on upper terrace; road runs over a tiny service bridge. BOTTOM LEFT: turquoise/aqua REED WETLANDS, dazzling bright flat waterways, simple cattails and reed silhouettes, old sage pump house, walkway is a wide pale timber broadwalk along the specified road line. BOTTOM RIGHT: slate blue INDUSTRIAL WATERFRONT with pale blue water, mustard yellow lock gates, a white-and-navy control tower, bold rectangular quays, broad sandy towpath on our diagonal. Make four clearly different palettes.
 
-Fantasy used the following setting.
+**Fantasy**
 
-> An entirely preindustrial high-fantasy world, rich tactile materials reminiscent of a hand-crafted fantasy CRPG environment. TOP LEFT: a sun-dappled enchanted woodland, mossy megaliths, immense oaks with amber leaves, a winding forest path under a timeless carved stone arch. TOP RIGHT: a dwarven mountain pass cut into cliffsides, stout basalt bridge, a glowing copper-lit forge entrance carved with simple geometric patterns. BOTTOM LEFT: moonlit silver marsh, deep teal water, bioluminescent lilies, twisted roots, a narrow ancient stone causeway and a ruined shrine. BOTTOM RIGHT: medieval castle on a ridge under cool daylight, weathered stone towers, purple banners and a cobbled approach road through a stone gate. No modern infrastructure, technology, vehicles, steel trusswork, wires, cranes or roads of asphalt. Avoid fairytale candy colors; clear visible route even in the moonlit marsh.
+> All FOUR panels depict a medieval fantasy adventure world. TOP LEFT: lush apple-green and golden afternoon ENCHANTED OAK GROVE, great rounded scalloped oak crowns, a giant engraved pale stone arch in the upper half, woodland trail below. TOP RIGHT: warm paprika/ochre DWARVEN FORGE in angular terracotta cliffs, one monumental dwarf gate with amber fire glow above the sandy path and a single short diagonal stone bridge over a chasm. BOTTOM LEFT: vivid aquamarine, deep teal and lavender MOONMARSH, twisting reed silhouettes, a few huge simple lilies and crystalline reflections, one ruined purple shrine, a pale old stone causeway along the specified diagonal. BOTTOM RIGHT: periwinkle & cobalt blue HIGH CITADEL with broad angular mountains, one fairytale slate-blue keep with purple banners and distinctive angular towers, a pale cobbled road below it. Each area immediately identifiable by both colour and shape. Entirely pre-industrial; no technology and no UI.
 
 </details>

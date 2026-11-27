@@ -6,7 +6,7 @@ import {
   ArrowPathIcon, ArrowRightIcon, ArrowsRightLeftIcon, ChevronLeftIcon, ChevronRightIcon,
   BookOpenIcon, FlagIcon, InformationCircleIcon, MapIcon, MapPinIcon, ShieldCheckIcon, UserGroupIcon, UserIcon, ViewfinderCircleIcon,
 } from "@heroicons/react/24/outline";
-import type { BoardJourney, BoardObjectView, BoardTheme } from "@/lib/engine/types";
+import type { BoardJourney, BoardObjectView, BoardTheme, BoardRoute } from "@/lib/engine/types";
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import { IeeIcon } from "@/components/iee/IeeIcon";
@@ -14,14 +14,15 @@ import { Select } from "@/components/ui/Select";
 import { CellTypeIcon } from "../CellTypeIcon";
 import { makeSectors, travelFrames, type AdventureCell, type AdventurePlayer, type Landscape } from "./layout";
 import { MapReferenceDialog, type MapReferenceTarget } from "./MapReferenceDialog";
+import { BiomeNavigation } from "./BiomeNavigation";
 import styles from "./AdventureMap.module.css";
 
 export type { AdventureCell, AdventurePlayer } from "./layout";
 
 // Coordinates of the landmark in each landscape plate.
 const landmarks: Record<Landscape, [number, number]> = {
-  "pine-pass": [36, 35], quarry: [49, 31], wetlands: [36, 25], waterfront: [73, 25],
-  elderwood: [77, 23], forge: [36, 27], moonmarsh: [74, 18], citadel: [71, 24],
+  "pine-pass": [50, 23], quarry: [42, 18], wetlands: [42, 25], waterfront: [25, 22],
+  elderwood: [59, 20], forge: [46, 27], moonmarsh: [40, 21], citadel: [49, 21],
 };
 
 export interface AdventureMapProps {
@@ -29,6 +30,7 @@ export interface AdventureMapProps {
   players: readonly AdventurePlayer[];
   loop: boolean;
   theme: BoardTheme;
+  route?: BoardRoute;
   objects?: readonly BoardObjectView[];
   focusPlayerId?: string | null;
   initialPosition?: number | null;
@@ -41,20 +43,19 @@ export interface AdventureMapProps {
 }
 
 export function AdventureMap({
-  cells, players, loop, theme, objects = [], focusPlayerId, initialPosition,
+  cells, players, loop, theme, route, objects = [], focusPlayerId, initialPosition,
   journey, onJourneyComplete, onSelectCell, onReferenceOpenChange, compact = false, rulesHref = "/rules",
 }: AdventureMapProps) {
   const { t, locale } = useI18n();
   const labels = t.board.adventure;
-  const sectors = useMemo(() => makeSectors(cells, theme), [cells, theme]);
+  const sectors = useMemo(() => makeSectors(cells, theme, route), [cells, theme, route]);
   const sectorAt = useMemo(() => new Map(sectors.flatMap((sector, i) =>
     sector.stops.map(({ cell }) => [cell.position, i] as const))), [sectors]);
   const boardSize = sectors.at(-1)?.stops.at(-1)?.cell.position;
   const reduced = useReducedMotion();
   const [manualSector, setManualSector] = useState<number | null>(() =>
     initialPosition == null ? null : sectorAt.get(initialPosition) ?? null);
-  const [overview, setOverview] = useState(() =>
-    !compact && !focusPlayerId && initialPosition == null && sectors.length > 1);
+  const [overview, setOverview] = useState(false);
   const [watchId, setWatchId] = useState<string>();
   const [reference, setReference] = useState<MapReferenceTarget | null>(null);
   const referenceTrigger = useRef<{
@@ -164,6 +165,9 @@ export function AdventureMap({
   }
   return (
     <div ref={mapRef} className={`${styles.map} ${compact ? styles.compact : ""}`} data-adventure-theme={theme}>
+      <BiomeNavigation sectors={sectors} activeIndex={sectorIndex} onSelect={openSector}
+        player={focusPlayer && { name: focusPlayer.displayName || focusPlayer.username,
+          position: following && frame ? frame.position : focusPlayer.position }} />
       <div className={styles.window}>
         <div className={styles.world}>
           <button type="button" id={landmarkId} className={styles.terrain} aria-haspopup="dialog"
@@ -248,7 +252,7 @@ export function AdventureMap({
           </button>
           {!compact && players.length > 0 && <Select className={styles.follow} aria-label={labels.follow}
             value={focusPlayer?.seasonPlayerId ?? ""} onChange={(e) => {
-              setWatchId(e.target.value); setManualSector(null); setOverview(!e.target.value);
+              setWatchId(e.target.value); setManualSector(null); setOverview(false);
             }}>
             <option value="">{labels.follow}</option>
             {players.map((p) => <option value={p.seasonPlayerId} key={p.seasonPlayerId}>{p.displayName || p.username}</option>)}

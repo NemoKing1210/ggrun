@@ -24,6 +24,19 @@ function flatBoard(size = 40): CellType[] {
 }
 
 describe("generateBoardCells", () => {
+  it.each([
+    { size: 4, loop: false, pos: 1, target: 3 },
+    { size: 5, loop: false, pos: 2, target: 0 },
+    { size: 4, loop: true, pos: 2, target: 0 },
+    { size: 40, loop: false, pos: 2, target: 5 },
+  ])("gives a size-$size board a reachable teleport (loop=$loop)", ({ size, loop, pos, target }) => {
+    const board = cfg({
+      size, loop, bonusCount: loop ? pos : pos - 1, penaltyCount: 0, teleportCount: 1,
+      eventCount: 0, distribution: "manual",
+    });
+    const cells = generateBoardCells(board, () => 0);
+    expect(cells[pos]).toMatchObject({ cellType: "teleport", config: { target } });
+  });
   it("produces exactly `size` cells with start and finish at the ends", () => {
     const cells = generateBoardCells(cfg({ size: 30 }));
     expect(cells).toHaveLength(30);

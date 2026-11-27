@@ -30,6 +30,11 @@ beforeEach(() => {
 });
 
 describe("public board screen", () => {
+  it("sends the season's custom route to either public board", async () => {
+    const route = { template: "waterways", stopsPerSector: 4, biomes: [{ slot: 2, weight: 3 }, { slot: 0, weight: 1 }] };
+    const screen = await getBoardScreen({ ...season, config: { board: { route } } });
+    expect(screen).toMatchObject({ state: "ready", props: { route } });
+  });
   it("matches the viewer and their badges by stable IDs and opens a linked cell, including zero", async () => {
     const screen = await getBoardScreen(season, "0");
     expect(screen).toMatchObject({

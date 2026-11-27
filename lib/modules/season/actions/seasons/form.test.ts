@@ -41,6 +41,12 @@ function configOf(fd: FormData): Config {
 }
 
 describe("parseSeasonSettingsForm", () => {
+  it("keeps submitted visual tuning independent from the game's board fields", () => {
+    const route = { template: "waterways", stopsPerSector: 3, biomes: [{ slot: 3, weight: 2 }] };
+    expect(configOf(structured({ board_route: JSON.stringify(route) })).board).toMatchObject({ route, size: 40 });
+    expect(configOf(structured()).board).not.toHaveProperty("route");
+    expect(parseSeasonSettingsForm(structured({ board_route: "{" })).error).toBe("formConfigInvalidJson");
+  });
   it("submits an explicit setting and preserves an older client's omission", () => {
     expect(configOf(structured({ board_visualTheme: "fantasy" })).board.visualTheme).toBe("fantasy");
     expect(configOf(structured()).board).not.toHaveProperty("visualTheme");

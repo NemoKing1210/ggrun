@@ -33,6 +33,8 @@ import {
 import { FormShell } from "@/components/admin/FormShell";
 import { ConfirmButton } from "@/components/admin/ConfirmButton";
 import { SeasonCreateModal } from "@/components/admin/SeasonCreateModal";
+import { parseSeasonConfig } from "@/lib/modules/game/service/helpers";
+import { DEFAULT_SEASON_CONFIG } from "@/lib/engine/config/defaults";
 import { PresenceAvatar } from "@/components/ui/Presence";
 import { StatusBadge } from "@/components/ui/status";
 import { format } from "@/lib/i18n/format";
@@ -58,6 +60,7 @@ type SeasonOverview = {
   roster: LeaderboardRow[];
   stats: SeasonStats;
   boardSize: number;
+  hasBoard: boolean;
   liveRolls: number;
 };
 
@@ -74,6 +77,7 @@ async function loadOverview(season: Season): Promise<SeasonOverview> {
     roster,
     stats,
     boardSize: cells.length,
+    hasBoard: !!board,
     liveRolls: active.length,
   };
 }
@@ -432,7 +436,11 @@ export default async function AdminPage() {
             />
             {t.admin.nav.console}
           </span>
-          <SeasonCreateModal seasons={seasons} />
+          <SeasonCreateModal seasons={overviews.map(({ season, boardSize, hasBoard }) => {
+            const { route, visualTheme } = parseSeasonConfig(season.config).board;
+            return { id: season.id, slug: season.slug, title: season.title, route, visualTheme,
+              cells: hasBoard ? boardSize : DEFAULT_SEASON_CONFIG.board.size };
+          })} />
         </div>
         <div className="hazard-tape my-4" aria-hidden />
       </section>

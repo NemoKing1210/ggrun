@@ -28,7 +28,8 @@ describe("adventure map", () => {
   it("offers a spectator the course and keeps crowded stops accessible with a keyboard", () => {
     const select = vi.fn();
     render(scene({ players: [player, { seasonPlayerId: "q", username: "Ash", position: 2 }], onSelectCell: select }));
-    expect(screen.getByRole("button", { name: t.board.adventure.route }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: t.board.adventure.route }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(screen.getByRole("navigation", { name: t.board.adventure.biomes })).getAllByRole("button")).toHaveLength(2);
     expect(screen.getByRole("button", { name: /Cell 2 .*Moss, Ash/ }).textContent).toBe("2");
     expect(screen.getByRole("button", { name: "Players on cell 2" }).textContent).toContain("+1");
     const edge = screen.getByRole("button", { name: /^Cell 5 ·/ });
@@ -93,6 +94,24 @@ describe("adventure map", () => {
     expect(screen.getByRole("heading").textContent).toBe(t.board.adventure.landscapes.forge);
     fireEvent.click(screen.getByRole("button", { name: t.board.adventure.locate }));
     expect(screen.getByRole("heading").textContent).toBe(t.board.adventure.landscapes.elderwood);
+  });
+
+  it("uses the host's biome sequence and keeps the player's location visible while exploring", () => {
+    const longer = Array.from({ length: 36 }, (_, position) => ({ position, cellType: "normal" as const }));
+    render(scene({ compact: true, focusPlayerId: player.seasonPlayerId, cells: longer,
+      route: { template: "waterways", stopsPerSector: 4, biomes: [{ slot: 2, weight: 1 }, { slot: 0, weight: 2 }] } }));
+    const route = within(screen.getByRole("navigation", { name: t.board.adventure.biomes }));
+    const [marsh, grove] = route.getAllByRole("button");
+    expect(marsh.textContent).toContain(t.board.adventure.landscapes.moonmarsh);
+    expect(marsh.textContent).toContain("Moss is on cell 2");
+    expect(marsh.getAttribute("aria-current")).toBe("location");
+    expect(grove.textContent).toContain(t.board.adventure.landscapes.elderwood);
+    fireEvent.click(grove);
+    expect(screen.getByRole("heading").textContent).toBe(t.board.adventure.landscapes.elderwood);
+    expect(grove.getAttribute("aria-current")).toBe("location");
+    expect(marsh.textContent).toContain("Moss is on cell 2");
+    fireEvent.click(screen.getByRole("button", { name: t.board.adventure.locate }));
+    expect(marsh.getAttribute("aria-current")).toBe("location");
   });
 
   it("lets a spectator follow a participant and drill down from the route overview", () => {

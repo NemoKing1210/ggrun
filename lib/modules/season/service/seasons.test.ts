@@ -15,6 +15,7 @@ import {
   seasons,
 } from "@/db/schema";
 import { DEFAULT_SEASON_CONFIG, SeasonConfigSchema } from "@/lib/engine";
+import { routeFromTemplate } from "@/lib/engine/board/route";
 import { generateBoardCells } from "@/lib/modules/catalog/pool/board-generator";
 import type { ExecContext } from "@/lib/modules/iee/executor";
 import type { ContextInput } from "@/lib/modules/iee/executor/context";
@@ -289,6 +290,31 @@ describe("createSeason", () => {
     expect(boardCellsInsert!.values).toEqual([
       { boardId: "board-new", position: 0, cellType: "start", label: "Start", config: {} },
     ]);
+  });
+
+  it.each([true, false])("inherits a clone's route and world unless explicitly overridden (override %s)", async (override) => {
+    const original = routeFromTemplate("waterways");
+    const custom = { ...routeFromTemplate("highlands"), stopsPerSector: 3 };
+    dbFake.selectResults.push([], [
+      { position: 0, cellType: "start", label: null, config: {} },
+      { position: 1, cellType: "custom", label: "Moon Bridge", config: { effectKey: "bonus" } },
+    ]);
+    dbFake.insertResults.push([{ id: "season-9" }], [{ id: "board-new" }]);
+    dbFake.db.query.seasons.findFirst.mockResolvedValue({ id: "source", config: {
+      board: { route: original, visualTheme: "fantasy", loop: true, size: 10 }, dice: { sides: 12 },
+    } });
+    dbFake.db.query.boards.findFirst.mockResolvedValue({ id: "src-board" });
+    await createSeason({
+      title: "Copy", slug: "copy", cloneBoardFromSeasonId: "22222222-2222-4222-8222-222222222222",
+      ...(override && { config: { board: { route: custom, visualTheme: "auto" } } }),
+    });
+    expect(seasonInserts()[0].values).toMatchObject({ config: {
+      board: { size: 2, loop: true, route: override ? custom : original, visualTheme: override ? "auto" : "fantasy" },
+      dice: { sides: DEFAULT_SEASON_CONFIG.dice.sides },
+    } });
+    expect(dbFake.inserts.find((i) => i.table === boardCells)?.values).toContainEqual({
+      boardId: "board-new", position: 1, cellType: "custom", label: "Moon Bridge", config: { effectKey: "bonus" },
+    });
   });
 
   it("falls back to a generated board when the clone source has no board", async () => {
@@ -604,7 +630,8 @@ describe("updateSeasonSettings", () => {
   it("carries the stored iee pool over when the payload omits it", async () => {
     const storedIee = { enabled: true, inventorySize: 9 };
     seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "active" }));
-    dbFake.selectResults.push([{ status: "active", config: { iee: storedIee, board: { visualTheme: "fantasy" } } }], []);
+    const route = routeFromTemplate("waterways");
+    dbFake.selectResults.push([{ status: "active", config: { iee: storedIee, board: { visualTheme: "fantasy", route } } }], []);
 
     await updateSeasonSettings({ seasonId: SEASON_ID, config: { dice: { sides: 8 } } });
 
@@ -612,7 +639,7 @@ describe("updateSeasonSettings", () => {
     const config = patch.config as { dice: { sides: number }; iee: unknown };
     expect(config.dice.sides).toBe(8);
     expect(config.iee).toMatchObject(storedIee);
-    expect(config).toMatchObject({ board: { visualTheme: "fantasy" } });
+    expect(config).toMatchObject({ board: { visualTheme: "fantasy", route } });
     expect(patch).not.toHaveProperty("rulesMd");
     expect(eventsInfra.logAdminAction).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -621,6 +648,16 @@ describe("updateSeasonSettings", () => {
         targetId: SEASON_ID,
       }),
     );
+  });
+
+  it("tunes the map of a hand-authored draft without replacing its cells", async () => {
+    const before = { board: { size: 18, distribution: "manual" }, dice: { sides: 10 } };
+    const route = routeFromTemplate("waterways");
+    dbFake.selectResults.push([{ status: "draft", config: before }], [{ id: "board-1" }], [{ cellType: "custom" }]);
+    await updateSeasonSettings({ seasonId: SEASON_ID, config: { ...before, board: { ...before.board, route } } });
+    expect(updateValues(seasons)[0]).toMatchObject({ config: { board: { route, size: 18 }, dice: { sides: 10 } } });
+    expect(dbFake.deletes).not.toContain(boardCells);
+    expect(dbFake.inserts.some((entry) => entry.table === boardCells)).toBe(false);
   });
 
   it("saves the catalog in the same transaction, with the keys its challenges hand out, and audits it after", async () => {

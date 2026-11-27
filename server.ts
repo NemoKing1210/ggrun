@@ -26,6 +26,7 @@
 import "./server-env";
 
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import next from "next";
 
@@ -50,7 +51,7 @@ function resolvePort(): number {
 }
 const port = resolvePort();
 
-const app = next({ dev });
+const app = next({ dev, hostname, port });
 const handler = app.getRequestHandler();
 
 void app.prepare().then(() => {
@@ -76,7 +77,14 @@ void app.prepare().then(() => {
     // connectable URL, so display `localhost` for wildcard binds. The actual
     // port comes from the socket: it may have bumped past `port` above.
     const displayHost = hostname === "0.0.0.0" || hostname === "::" ? "localhost" : hostname;
-    const actual = (httpServer.address() as { port?: number } | null)?.port ?? current;
+    const bound = httpServer.address() as AddressInfo;
+    const actual = bound.port;
+    // Next fetches the destination of a server-action redirect from its internal
+    // origin. Use the bound socket, including when a busy port forced a retry.
+    const localHost = bound.family === "IPv6"
+      ? `[${bound.address === "::" ? "::1" : bound.address}]`
+      : bound.address === "0.0.0.0" ? "127.0.0.1" : bound.address;
+    process.env.__NEXT_PRIVATE_ORIGIN = `http://${localHost}:${actual}`;
     console.log(
       `${bold("[ggrun]")} ${green("ready")} on ${link(`http://${displayHost}:${actual}`)} ${dim(`(${dev ? "dev" : "prod"}, realtime attached)`)}`,
     );

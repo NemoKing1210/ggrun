@@ -82,6 +82,14 @@ afterEach(() => {
 });
 
 describe("createSeasonAction", () => {
+  it("submits the selected map in the same request as the new season", async () => {
+    const route = { template: "highlands", stopsPerSector: 3, biomes: [{ slot: 1, weight: 1 }] };
+    await createSeasonAction(EMPTY, formData({ title: "Map", board_visualTheme: "fantasy", board_route: JSON.stringify(route) }));
+    expect(service.createSeason).toHaveBeenCalledWith(expect.objectContaining({ config: { board: { visualTheme: "fantasy", route } } }));
+    service.createSeason.mockClear();
+    expect(await createSeasonAction(EMPTY, formData({ title: "Map", board_route: "{" }))).toEqual({ error: "Bad JSON" });
+    expect(service.createSeason).not.toHaveBeenCalled();
+  });
   it("passes title, slug and clone source through and redirects to the new season", async () => {
     const result = await createSeasonAction(
       EMPTY,

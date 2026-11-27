@@ -5,6 +5,30 @@
   border: 1px solid var(--map-line);
   color: var(--hud-text);
 }
+.biomes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr));
+  gap: 1px;
+  background: var(--map-line);
+  border-bottom: 1px solid var(--map-line);
+}
+.biomes button {
+  position: relative; display: flex; align-items: center; gap: 9px;
+  min-height: 48px; padding: 7px 11px; text-align: start;
+  background: #252722; color: #e9e6d9; cursor: pointer;
+}
+.biomes button[aria-current] {
+  background: #363329;
+  box-shadow: inset 0 -3px var(--hud-amber);
+}
+.biomes button:is(:hover, :focus-visible) { background: #3c3b33; }
+.biomes button:focus-visible { outline-offset: -3px; }
+.biomeIcon { width: 26px; height: 26px; flex: none; }
+.biomeText { flex: 1; min-width: 0; }
+.biomeText strong { display: block; font: 600 16px/1.1 var(--font-body), sans-serif; overflow-wrap: anywhere; }
+.biomeText small { display: block; margin-top: 3px; color: #c5c0af; font: 11px/1.1 var(--font-tech-mono), monospace; }
+.playerBiome { color: var(--hud-amber); }
+.playerBiome svg { width: 14px; height: 14px; }
 .window {
   position: relative;
   overflow: hidden;
@@ -13,7 +37,7 @@
   aspect-ratio: 2.3;
   background: repeating-linear-gradient(118deg, #252a26, #252a26 9px, #282d28 10px, #282d28 11px);
   /* Keep 66px of hit targets above and below the outermost road anchors. */
-  min-height: calc(132px + 31.6cqw);
+  min-height: calc(132px + 41.7cqw);
 }
 .world {
   position: absolute;
@@ -32,21 +56,23 @@
 .terrain:focus-visible { outline-offset: -3px; }
 .terrain:is(:hover, :focus-visible) .landmarkPin { color: #171713; background: var(--hud-amber); }
 .trail polyline { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.underlay { stroke: #171814; stroke-width: 4; opacity: .64; }
-.dashes { stroke: #f0e4bd; stroke-width: 2.2; stroke-dasharray: 5 7; opacity: .77; }
+.underlay { stroke: #4b3c2e; stroke-width: 5; opacity: .8; }
+.dashes { stroke: #fff1c9; stroke-width: 2.5; stroke-dasharray: 6 7; }
 .caption {
   position: absolute;
-  inset: 0 0 auto;
-  padding: clamp(12px, 2.5vw, 28px);
-  padding-bottom: 30px;
-  background: linear-gradient(180deg, #151713da, transparent);
+  inset: 12px auto auto 12px;
+  max-width: 46%;
+  padding: 8px 16px 10px 12px;
+  background: #1d2520ed;
+  border-inline-start: 3px solid var(--hud-amber);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
   pointer-events: none;
 }
 .caption span, .index, .cellRange, .course, .sectors small, .headcount {
   font-family: var(--font-tech-mono), monospace;
 }
 .caption span { font-size: 11px; letter-spacing: .16em; color: #f5de9f; text-transform: uppercase; }
-.caption h2 { margin: 2px 0 0; font: 600 clamp(21px, 3.2vw, 42px)/1.04 var(--font-stencil), sans-serif; color: #fbf5df; text-transform: uppercase; letter-spacing: .035em; }
+.caption h2 { margin: 2px 0 0; font: 600 clamp(21px, 2.5vw, 34px)/1.04 var(--font-stencil), sans-serif; color: #fbf5df; text-transform: uppercase; letter-spacing: .035em; }
 .caption label { cursor: pointer; }
 .window:has(.terrain:focus-visible) .caption h2 { color: var(--hud-amber); }
 .caption label svg { display: none; }
@@ -64,10 +90,10 @@
 .stop[data-type="teleport"] { --type-ink: #d3b3ff; }
 .stop[data-type="event"] { --type-ink: #8fd7ff; }
 .plate {
-  display: inline-flex; gap: 3px; align-items: center; justify-content: center; min-width: 30px; height: 27px;
+  display: inline-flex; gap: 3px; align-items: center; justify-content: center; min-width: 32px; height: 30px;
   padding: 1px 5px; background: #1c211eee; color: var(--type-ink);
   border: 1px solid currentColor; border-bottom-width: 3px;
-  font: bold 13px/1 var(--font-tech-mono), monospace; box-shadow: 2px 3px 0 #14171385;
+  font: bold 15px/1 var(--font-tech-mono), monospace; box-shadow: 2px 3px 0 #14171385;
 }
 .stop:hover .plate, .stop:focus-visible .plate { color: #171711; background: var(--hud-amber); }
 .stop:focus-visible { outline: 2px solid var(--hud-amber); outline-offset: 1px; z-index: 4; }
@@ -134,15 +160,21 @@
 .result strong { font-weight: 600; }
 .compact .window { aspect-ratio: 2.5; }
 @container (max-width: 600px) {
+  .biomes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .biomes button { gap: 7px; padding: 6px 9px; }
+  .biomes:has(> :nth-child(3):last-child) > :last-child { grid-column: 1 / -1; }
+  .biomeIcon { width: 22px; height: 22px; }
   .window, .compact .window { display: flex; flex-direction: column; aspect-ratio: auto; min-height: 0; }
   .world { position: relative; top: auto; transform: none; order: 1;
-    margin-block: max(0px, calc(66px - 16cqw)) max(0px, calc(66px - 12cqw)); }
-  .caption { position: static; padding: 8px 12px; background: #24251f; }
+    margin-block: 0 max(0px, calc(22px - 7.2cqw)); }
+  .window:has(.playerHit) .world { margin-block-start: max(0px, calc(66px - 22cqw)); }
+  .window:has(.objectHit) .world { margin-block-end: max(0px, calc(66px - 7.2cqw)); }
+  .caption { position: static; max-width: none; padding: 8px 12px; background: #24251f; border: 0; clip-path: none; }
   .caption label { display: inline-flex; align-items: center; gap: 7px; pointer-events: auto; }
   .caption label svg { display: inline; width: 17px; height: 17px; flex: none; color: var(--hud-amber); }
   .landmarkPin { display: none; }
   .caption span { font-size: 10px; }
   .controls { padding: 2px 4px; gap: 0; }
   .controls button { padding: 3px 5px; }
-  .plate { min-width: 25px; padding: 1px 3px; height: 24px; font-size: 12px; }
+  .plate { min-width: 27px; padding: 1px 3px; height: 24px; font-size: 13px; }
 }

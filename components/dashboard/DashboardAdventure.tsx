@@ -18,7 +18,7 @@ import { userRoom } from "@/lib/realtime/protocol";
 import { TurnFeedbackContext, type TurnFeedbackResult } from "./turn-feedback";
 
 type Player = AdventureMapProps["players"][number];
-type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme"> & {
+type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme" | "route"> & {
   cells: readonly InspectableCell[];
   cellSettings?: CellGuideSettings;
   player: Player;
@@ -33,7 +33,7 @@ type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme"> & {
 /** A brief look at the confirmed faces before the token starts its journey. */
 const DICE_RESULT_MS = 600;
 
-export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlug, cells, cellSettings, loop, objects, theme, entries, children }: Props) {
+export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlug, cells, cellSettings, loop, objects, theme, route, entries, children }: Props) {
   const { t, locale } = useI18n();
   const reduced = useReducedMotion();
   const localRequest = useRef<Promise<TurnFeedbackResult> | null>(null);
@@ -150,7 +150,7 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
           ) : null}
           <AdventureMap
             key={`scene-${sceneKey}`}
-            cells={cells} loop={loop} objects={objects} theme={theme} compact
+            cells={cells} loop={loop} objects={objects} theme={theme} route={route} compact
             players={scenePlayers} focusPlayerId={player.seasonPlayerId} rulesHref={`${seasonPath}/rules`}
             journey={readingDice ? undefined : journey} onJourneyComplete={complete}
             onReferenceOpenChange={onReferenceOpenChange}

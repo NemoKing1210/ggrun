@@ -1,4 +1,5 @@
-import type { BoardJourney, BoardTheme, CellType, IeePlayerSnapshot } from "@/lib/engine/types";
+import type { BoardJourney, BoardRoute, BoardTheme, CellType, IeePlayerSnapshot } from "@/lib/engine/types";
+import { routeSections } from "@/lib/engine/board/route";
 
 export interface AdventureCell {
   position: number;
@@ -25,7 +26,7 @@ export interface AdventurePlayer {
   } | null;
 }
 
-const landscapes = {
+export const landscapes = {
   expedition: ["pine-pass", "quarry", "wetlands", "waterfront"],
   fantasy: ["elderwood", "forge", "moonmarsh", "citadel"],
 } as const;
@@ -33,14 +34,14 @@ export type Landscape = (typeof landscapes)[BoardTheme][number];
 
 // Surveyed road centres in each artwork at six equally spaced eastings.
 const elevations: Record<Landscape, readonly number[]> = {
-  "pine-pass": [77, 72, 63, 59, 46, 34],
-  quarry: [76, 69, 60, 58, 46, 34],
-  wetlands: [78, 72, 62, 56, 49, 33],
-  waterfront: [78, 71, 63, 59, 48, 34],
-  elderwood: [74, 68, 55, 53, 44, 36],
-  forge: [75, 68, 55, 49, 40, 33],
-  moonmarsh: [71, 66, 54, 50, 40, 30],
-  citadel: [72, 68, 55, 53, 42, 30],
+  "pine-pass": [86, 83, 75, 69, 62, 50],
+  quarry: [87, 84, 76, 68, 64, 51],
+  wetlands: [79, 75, 68, 61, 51, 40],
+  waterfront: [80, 77, 68, 63, 55, 41],
+  elderwood: [84, 80, 75, 62, 56, 46],
+  forge: [84, 81, 76, 68, 57, 47],
+  moonmarsh: [80, 75, 68, 59, 49, 40],
+  citadel: [82, 78, 70, 61, 51, 40],
 };
 
 export interface MapSector {
@@ -49,12 +50,11 @@ export interface MapSector {
 }
 
 /** Balance the sectors so the last section of a course still reads as a place. */
-export function makeSectors(cells: readonly AdventureCell[], theme: BoardTheme): MapSector[] {
+export function makeSectors(cells: readonly AdventureCell[], theme: BoardTheme, route?: BoardRoute): MapSector[] {
   const ordered = [...cells].sort((a, b) => a.position - b.position);
-  const count = Math.ceil(ordered.length / 6);
-  return Array.from({ length: count }, (_, index) => {
-    const landscape = landscapes[theme][Math.floor(index * Math.min(count, 4) / count)];
-    const group = ordered.slice(Math.floor(index * ordered.length / count), Math.floor((index + 1) * ordered.length / count));
+  return routeSections(ordered.length, route).map(({ slot, start, end }) => {
+    const landscape = landscapes[theme][slot];
+    const group = ordered.slice(start, end);
     const heights = elevations[landscape];
     const stops = group.map((cell, i) => {
       const t = group.length === 1 ? 0.5 : i / (group.length - 1);
