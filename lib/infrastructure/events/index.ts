@@ -75,30 +75,42 @@ const _everyEventTypeHasATab: UnfiltrableEventType extends never
   ? true
   : ["event types with no feed filter tab:", UnfiltrableEventType] = true;
 void _everyEventTypeHasATab;
-export async function logEvent(entry: {
+
+/** Queue live updates until the caller's transaction has committed. */
+interface EventTransaction {
+  tx: Pick<typeof db, "insert">;
+  afterCommit: Array<() => Promise<void>>;
+}
+
+interface EventEntry {
   seasonId: string;
   seasonPlayerId?: string | null;
   eventType: EventType;
   payload?: Record<string, unknown>;
-}): Promise<void> {
+}
+
+export async function logEvent(entry: EventEntry, transaction?: EventTransaction): Promise<void> {
   log.debug("event.log.write", {
     seasonId: entry.seasonId,
     seasonPlayerId: entry.seasonPlayerId ?? null,
     eventType: entry.eventType,
   });
   const relocationId = entry.eventType === "moved_out_of_turn" ? randomUUID() : undefined;
-  await db.insert(eventLog).values({
+  await (transaction?.tx ?? db).insert(eventLog).values({
     id: relocationId,
     seasonId: entry.seasonId,
     seasonPlayerId: entry.seasonPlayerId ?? null,
     eventType: entry.eventType,
     payload: entry.payload ?? {},
   });
-  if (relocationId) announceRelocation({ ...entry, id: relocationId });
-  // Live mirror for `season:<id>` subscribers (board activity feeds). The
-  // payload reuses the input — no re-read, so this stays correct inside the
-  // caller's transaction. Best-effort: never breaks the write it announces.
+  if (transaction) transaction.afterCommit.push(() => announceEvent(entry, relocationId));
+  else await announceEvent(entry, relocationId);
+}
+
+/** Live mirror for season subscribers. A failed broadcast leaves the write intact. */
+async function announceEvent(entry: EventEntry, relocationId?: string): Promise<void> {
   try {
+    if (relocationId) announceRelocation({ ...entry, id: relocationId });
     let username: string | null = null;
     let displayName: string | null = null;
     let avatarUrl: string | null = null;
@@ -246,14 +258,14 @@ export async function logAdminAction(entry: {
   targetType: string;
   targetId?: string | null;
   payload?: Record<string, unknown>;
-}): Promise<void> {
+}, transaction?: EventTransaction): Promise<void> {
   log.debug("event.admin_audit.write", {
     actorId: entry.actorId,
     actionType: entry.actionType,
     targetType: entry.targetType,
     targetId: entry.targetId ?? null,
   });
-  const [inserted] = await db
+  const [inserted] = await (transaction?.tx ?? db)
     .insert(adminAuditLog)
     .values({
       actorId: entry.actorId,
@@ -263,39 +275,42 @@ export async function logAdminAction(entry: {
       payload: entry.payload ?? {},
     })
     .returning();
-  // Live mirror for `audit` subscribers (staff-only room, enforced on join).
-  // Best-effort: never breaks the audit write it announces.
-  if (inserted) {
-    try {
-      const [actor] = await db
-        .select({
-          username: users.username,
-          avatarUrl: users.avatarUrl,
-          lastSeenAt: users.lastSeenAt,
-        })
-        .from(users)
-        .where(eq(users.id, entry.actorId))
-        .limit(1);
-      publish(AUDIT_ROOM, "audit:created", {
-        entry: {
-          id: inserted.id,
-          actorId: inserted.actorId,
-          actionType: inserted.actionType,
-          targetType: inserted.targetType,
-          targetId: inserted.targetId,
-          payload: (inserted.payload ?? {}) as Record<string, unknown>,
-          createdAt: inserted.createdAt.toISOString(),
-        },
-        username: actor?.username ?? "unknown",
-        avatarUrl: actor?.avatarUrl ?? null,
-        lastSeenAt: actor?.lastSeenAt ? actor.lastSeenAt.toISOString() : null,
-      });
-    } catch (error) {
-      log.warn("event.admin_audit.realtime.failed", {
-        actorId: entry.actorId,
-        actionType: entry.actionType,
-        err: error instanceof Error ? error : undefined,
-      });
-    }
+  if (!inserted) return;
+  if (transaction) transaction.afterCommit.push(() => announceAudit(inserted));
+  else await announceAudit(inserted);
+}
+
+/** Live mirror for audit subscribers (staff-only room, enforced on join). */
+async function announceAudit(inserted: AdminAuditLog): Promise<void> {
+  try {
+    const [actor] = await db
+      .select({
+        username: users.username,
+        avatarUrl: users.avatarUrl,
+        lastSeenAt: users.lastSeenAt,
+      })
+      .from(users)
+      .where(eq(users.id, inserted.actorId))
+      .limit(1);
+    publish(AUDIT_ROOM, "audit:created", {
+      entry: {
+        id: inserted.id,
+        actorId: inserted.actorId,
+        actionType: inserted.actionType,
+        targetType: inserted.targetType,
+        targetId: inserted.targetId,
+        payload: (inserted.payload ?? {}) as Record<string, unknown>,
+        createdAt: inserted.createdAt.toISOString(),
+      },
+      username: actor?.username ?? "unknown",
+      avatarUrl: actor?.avatarUrl ?? null,
+      lastSeenAt: actor?.lastSeenAt ? actor.lastSeenAt.toISOString() : null,
+    });
+  } catch (error) {
+    log.warn("event.admin_audit.realtime.failed", {
+      actorId: inserted.actorId,
+      actionType: inserted.actionType,
+      err: error instanceof Error ? error : undefined,
+    });
   }
 }

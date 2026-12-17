@@ -97,9 +97,13 @@ describe("bulk verdicts", () => {
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
-  it("applies every trimmed id in one pass", async () => {
+  it("only lets the bulk approval handle ordinary requests", async () => {
     await approveAllRerollsAction(form({ ids: " a, b ,, c " }));
-    expect(mocks.approveRerollRequest.mock.calls.map((c) => c[0])).toEqual(["a", "b", "c"]);
+    expect(mocks.approveRerollRequest.mock.calls).toEqual([
+      ["a", { ordinaryOnly: true }],
+      ["b", { ordinaryOnly: true }],
+      ["c", { ordinaryOnly: true }],
+    ]);
   });
 
   it("keeps going after an individual failure and still revalidates", async () => {
@@ -126,8 +130,8 @@ describe("bulk verdicts", () => {
   it("applies one shared reason to every rejected request", async () => {
     await rejectAllRerollsAction(form({ ids: "a,b", sharedNote: "duplicate entries" }));
     expect(mocks.rejectRerollRequest.mock.calls).toEqual([
-      ["a", "duplicate entries"],
-      ["b", "duplicate entries"],
+      ["a", "duplicate entries", { ordinaryOnly: true }],
+      ["b", "duplicate entries", { ordinaryOnly: true }],
     ]);
   });
 

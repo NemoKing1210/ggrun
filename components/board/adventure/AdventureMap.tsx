@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
-  ArrowPathIcon, ArrowRightIcon, ArrowsRightLeftIcon, ChevronLeftIcon, ChevronRightIcon,
-  BookOpenIcon, FlagIcon, InformationCircleIcon, MapIcon, MapPinIcon, ShieldCheckIcon, UserGroupIcon, UserIcon, ViewfinderCircleIcon,
+  ArrowPathIcon, ChevronLeftIcon, ChevronRightIcon,
+  BookOpenIcon, FlagIcon, InformationCircleIcon, MapIcon, UserGroupIcon, UserIcon, ViewfinderCircleIcon,
 } from "@heroicons/react/24/outline";
 import type { BoardJourney, BoardObjectView, BoardTheme, BoardRoute } from "@/lib/engine/types";
 import { useI18n } from "@/lib/i18n/client";
@@ -12,7 +12,8 @@ import { format } from "@/lib/i18n/format";
 import { IeeIcon } from "@/components/iee/IeeIcon";
 import { Select } from "@/components/ui/Select";
 import { CellTypeIcon } from "../CellTypeIcon";
-import { makeSectors, travelFrames, type AdventureCell, type AdventurePlayer, type Landscape } from "./layout";
+import { makeSectors, type AdventureCell, type AdventurePlayer, type Landscape } from "./layout";
+import { useRoutePlayback } from "./use-route-playback";
 import { MapReferenceDialog, type MapReferenceTarget } from "./MapReferenceDialog";
 import { BiomeNavigation } from "./BiomeNavigation";
 import styles from "./AdventureMap.module.css";
@@ -52,7 +53,6 @@ export function AdventureMap({
   const sectorAt = useMemo(() => new Map(sectors.flatMap((sector, i) =>
     sector.stops.map(({ cell }) => [cell.position, i] as const))), [sectors]);
   const boardSize = sectors.at(-1)?.stops.at(-1)?.cell.position;
-  const reduced = useReducedMotion();
   const [manualSector, setManualSector] = useState<number | null>(() =>
     initialPosition == null ? null : sectorAt.get(initialPosition) ?? null);
   const [overview, setOverview] = useState(false);
@@ -63,18 +63,10 @@ export function AdventureMap({
     notify?: (open: boolean) => void;
   } | null>(null);
   const landmarkId = useId();
-  const [playhead, setPlayhead] = useState({ id: "", index: 0 });
-  const [lastJourney, setLastJourney] = useState<BoardJourney | null>(null);
-  const finished = useRef<string | null>(null);
-  const onComplete = useRef(onJourneyComplete);
-  useEffect(() => { onComplete.current = onJourneyComplete; }, [onJourneyComplete]);
   useEffect(() => () => referenceTrigger.current?.notify?.(false), []);
-  const frames = useMemo(() => journey ? travelFrames(journey, (boardSize ?? -1) + 1, loop) : [],
-    [journey, boardSize, loop]);
-  const currentFrame = playhead.id === journey?.id ? playhead.index : 0;
-  const stepMs = Math.min(200, Math.max(55, 1050 / Math.max(1, frames.length - 1)));
-  const playing = !!journey && lastJourney?.id !== journey.id;
-  const frame = playing && !reduced ? frames[currentFrame] : undefined;
+  const { frame, stepMs, movingPlayer, landed, detail, result } = useRoutePlayback({
+    journey, players, loop, size: (boardSize ?? -1) + 1, onJourneyComplete,
+  });
   const focusPlayer = players.find((p) => p.seasonPlayerId === (watchId ?? focusPlayerId));
   const preferredPosition = focusPlayer?.position;
   const following = manualSector === null && !overview && !!journey && focusPlayer?.seasonPlayerId === journey.seasonPlayerId;
@@ -84,24 +76,6 @@ export function AdventureMap({
   const sector = sectors[sectorIndex];
   const cursor = useRef<number | null>(null);
   const mapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!journey || finished.current === journey.id) return;
-    function settle(result: BoardJourney) {
-      finished.current = result.id;
-      setLastJourney(result);
-      onComplete.current?.(result.id);
-    }
-    if (reduced || frames.length < 2) {
-      settle(journey);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (currentFrame === frames.length - 1) settle(journey);
-      else setPlayhead({ id: journey.id, index: currentFrame + 1 });
-    }, currentFrame === 0 ? 90 : stepMs);
-    return () => window.clearTimeout(timer);
-  }, [journey, currentFrame, frames.length, reduced, stepMs]);
 
   useEffect(() => {
     if (cursor.current === null) return;
@@ -114,18 +88,7 @@ export function AdventureMap({
     setManualSector(index);
     setOverview(false);
   };
-  const movingPlayer = playing ? players.find((p) => p.seasonPlayerId === journey.seasonPlayerId) : undefined;
   const visibleMovingStop = frame && sector.stops.find(({ cell }) => cell.position === frame.position);
-  const lastPlayer = lastJourney && players.find((p) => p.seasonPlayerId === lastJourney.seasonPlayerId);
-  const detail = journey ?? (lastPlayer?.position === lastJourney?.to ? lastJourney : null);
-  const traveller = detail && players.find((p) => p.seasonPlayerId === detail.seasonPlayerId);
-  const signedDistance = detail?.segments.reduce((sum, segment) => sum + segment.steps, 0) ?? 0;
-  const landed = !playing || !!reduced || currentFrame === frames.length - 1;
-  const status = detail?.cancelled ? labels.cancelled : detail?.landing === "absorbed" ? labels.absorbed
-    : detail?.segments.some((s) => s.kind === "teleport") ? labels.teleport
-    : detail?.segments.some((s) => s.kind === "push") ? labels.push
-    : detail?.outcome === "relocated" ? labels.relocated
-    : detail?.landing === "applied" && detail.cellType ? format(labels.landing, { type: t.core.cellTypes[detail.cellType] }) : "";
   const range = (from: number, to: number) => from === to ? format(labels.cell, { n: from }) : format(labels.range, { from, to });
   const sectorRange = range(sector.stops[0].cell.position, sector.stops[sector.stops.length - 1].cell.position);
   const landmarkName = labels.landscapes[sector.landscape];
@@ -247,7 +210,7 @@ export function AdventureMap({
             onClick={() => openSector(sectorIndex + 1)}><ChevronRightIcon /></button>
         </div>
         <div className={styles.tools}>
-          <button type="button" aria-haspopup="dialog" onClick={(e) => inspect({ kind: "guide" }, e.currentTarget)}>
+          <button type="button" aria-haspopup="dialog" title={t.board.reference.guide} onClick={(e) => inspect({ kind: "guide" }, e.currentTarget)}>
             <BookOpenIcon /><span>{t.board.reference.guide}</span>
           </button>
           {!compact && players.length > 0 && <Select className={styles.follow} aria-label={labels.follow}
@@ -260,7 +223,7 @@ export function AdventureMap({
           {focusPlayerId && <button type="button" title={labels.locate} aria-label={labels.locate}
             onClick={() => { setWatchId(focusPlayerId); setManualSector(null); setOverview(false); }}>
             <ViewfinderCircleIcon /></button>}
-          {sectors.length > 1 && <button type="button" aria-expanded={overview} onClick={() => setOverview(!overview)}>
+          {sectors.length > 1 && <button type="button" title={labels.route} aria-expanded={overview} onClick={() => setOverview(!overview)}>
             <MapIcon /><span>{labels.route}</span></button>}
         </div>
       </div>
@@ -280,15 +243,7 @@ export function AdventureMap({
       </div>}
       <MapReferenceDialog target={reference} onClose={closeReference} cells={cells} players={players}
         objects={objects} loop={loop} rulesHref={rulesHref} />
-      {detail && traveller && <div className={styles.result}>
-        {detail.landing === "absorbed" ? <ShieldCheckIcon /> : detail.segments.some((s) => s.kind !== "walk") ? <ArrowsRightLeftIcon /> : <MapPinIcon />}
-        <p role="status">{format(labels.journey, { name: traveller.displayName || traveller.username, from: detail.from, to: detail.to })}
-          {signedDistance !== 0 && <> · {format(labels.walk, { n: signedDistance > 0 ? `+${signedDistance}` : signedDistance })}</>}
-          {landed && status && <strong> · {status}</strong>}</p>
-        {playing && <button type="button" aria-label={labels.skip} title={labels.skip} onClick={() => {
-          finished.current = journey.id; setLastJourney(journey); onComplete.current?.(journey.id);
-        }}><ArrowRightIcon /></button>}
-      </div>}
+      {result}
     </div>
   );
 }

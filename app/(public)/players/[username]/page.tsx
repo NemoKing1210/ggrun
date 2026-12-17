@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, ne } from "drizzle-orm";
 import {
   ArrowRightIcon,
   ChartBarIcon,
@@ -14,12 +14,16 @@ import {
 } from "@heroicons/react/24/outline";
 
 import { PageContainer } from "@/components/ui/PageContainer";
+import { PeerInventoryButton } from "@/components/dashboard/PeerInventoryButton";
 import { EmptyState } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/Badge";
 import { BotBadge } from "@/components/ui/BotBadge";
 import { StatusBadge } from "@/components/ui/status";
 import { isBotUsername } from "@/lib/shared/utils/bots";
 import { db } from "@/lib/infrastructure/db";
+import { getCurrentUser } from "@/lib/infrastructure/auth/session";
+import { parseSeasonConfig } from "@/lib/modules/game/service/helpers";
+import { canInspectPeer } from "@/lib/modules/iee/peer-access";
 import { gameRolls, seasonPlayers, seasons, users } from "@/db/schema";
 import { getOpenRoll } from "@/lib/modules/catalog/repository";
 import {
@@ -28,13 +32,16 @@ import {
   getUserActivityDays,
 } from "@/lib/modules/season/repository/players";
 import { getActiveSeason } from "@/lib/modules/season/repository/seasons";
+import { getSeasonMemory } from "@/lib/modules/player/service/season-memory";
 import { getT } from "@/lib/i18n/server";
 import { format } from "@/lib/i18n/format";
 import { AvatarWithPresence } from "@/components/ui/Presence";
 import { AvatarFallback } from "@/components/ui/AvatarFallback";
 import { LiveBadge, LiveFlash, SeasonLiveRefresh } from "@/components/realtime/season-live";
 import { ActivityCalendar } from "@/components/profile/ActivityCalendar";
-type Params = { params: Promise<{ username: string }> };
+import { SeasonMemoryCard } from "@/components/profile/SeasonMemoryCard";
+
+type Params = { params: Promise<{ username: string }>; searchParams: Promise<{ run?: string | string[] }> };
 
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { username } = await params;
@@ -49,38 +56,44 @@ function roleVariant(role: string): "amber" | "military" | "danger" | "dim" | "v
   return "dim";
 }
 
-export default async function PlayerProfilePage({ params }: Params) {
+export default async function PlayerProfilePage({ params, searchParams }: Params) {
   const { username } = await params;
+  const { run } = await searchParams;
   const { t, locale } = await getT();
 
   const [user] = await db.select().from(users).where(eq(users.username, username)).limit(1);
   if (!user) notFound();
 
-  const [participations, rollStats, activeSeason] = await Promise.all([
+  const [participations, rollStats, activeSeason, viewer] = await Promise.all([
     db
       .select({ sp: seasonPlayers, season: seasons })
       .from(seasonPlayers)
       .innerJoin(seasons, eq(seasons.id, seasonPlayers.seasonId))
-      .where(eq(seasonPlayers.playerId, user.id))
+      .where(and(eq(seasonPlayers.playerId, user.id), ne(seasons.status, "draft")))
       .orderBy(desc(seasons.createdAt)),
     db
       .select({ status: gameRolls.status, total: count() })
       .from(gameRolls)
       .innerJoin(seasonPlayers, eq(seasonPlayers.id, gameRolls.seasonPlayerId))
-      .where(eq(seasonPlayers.playerId, user.id))
+      .innerJoin(seasons, eq(seasons.id, seasonPlayers.seasonId))
+      .where(and(eq(seasonPlayers.playerId, user.id), ne(seasons.status, "draft")))
       .groupBy(gameRolls.status),
     getActiveSeason(),
+    getCurrentUser(),
   ]);
 
-  const activeParticipation = activeSeason
-    ? await getSeasonPlayerForUser(activeSeason.id, user.id)
-    : null;
-  const [recentMoves, openRoll, activityDays] = await Promise.all([
+  const activeParticipation = participations.find(({ sp }) => sp.seasonId === activeSeason?.id)?.sp;
+  const [recentMoves, openRoll, activityDays, memory, viewerParticipation] = await Promise.all([
     activeParticipation
       ? getPlayerMoves(activeParticipation.id, 10)
       : Promise.resolve([] as Awaited<ReturnType<typeof getPlayerMoves>>),
     activeParticipation ? getOpenRoll(activeParticipation.id) : Promise.resolve(null),
     getUserActivityDays(user.id),
+    getSeasonMemory(participations, run, viewer?.id),
+    activeParticipation && !user.isBlocked && viewer && viewer.id !== user.id
+      && activeSeason && parseSeasonConfig(activeSeason.config).iee.enabled
+      ? getSeasonPlayerForUser(activeSeason.id, viewer.id)
+      : null,
   ]);
 
   const rollsByStatus = new Map(rollStats.map((r) => [r.status, Number(r.total)]));
@@ -281,6 +294,12 @@ export default async function PlayerProfilePage({ params }: Params) {
                       status={activeParticipation.status}
                       label={t.core.playerStatuses[activeParticipation.status]}
                     />
+                    {canInspectPeer(viewerParticipation?.status, activeParticipation.status) && (
+                      <PeerInventoryButton player={{
+                        seasonPlayerId: activeParticipation.id, position: activeParticipation.position,
+                        username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl,
+                      }} />
+                    )}
                   </div>
                 </div>
 
@@ -376,6 +395,10 @@ export default async function PlayerProfilePage({ params }: Params) {
           </div>
         </div>
       </div>
+
+      {memory && (
+        <SeasonMemoryCard memory={memory} username={user.username} labels={t.profile.memory} locale={locale} />
+      )}
 
       {/* roll stats */}
       <section className="mt-6">

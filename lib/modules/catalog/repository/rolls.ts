@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, notExists, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
-import { gameRolls, gamesCatalog, type CatalogGame, type GameRoll } from "@/db/schema";
+import { gameRolls, gamesCatalog, rerollRequests, type CatalogGame, type GameRoll } from "@/db/schema";
 
 /** A new open roll — inside the caller's transaction when it passes one. */
 export async function createRoll(seasonPlayerId: string, gameId: string | null, tx: Pick<typeof db, "insert"> = db): Promise<GameRoll> {
@@ -10,6 +10,19 @@ export async function createRoll(seasonPlayerId: string, gameId: string | null, 
 }
 
 type RollWriter = Pick<typeof db, "update">;
+
+/** Serialize requests, reaction windows and approvals on the open roll. */
+export async function lockOpenRoll(tx: Pick<typeof db, "select">, seasonPlayerId: string, rollId: string): Promise<boolean> {
+  const [open] = await tx.select({ id: gameRolls.id }).from(gameRolls)
+    .where(and(
+      eq(gameRolls.id, rollId),
+      eq(gameRolls.seasonPlayerId, seasonPlayerId),
+      inArray(gameRolls.status, ["rolled", "in_progress"]),
+      isNull(gameRolls.resolvedAt),
+    ))
+    .for("update");
+  return !!open;
+}
 
 /**
  * Ends the roll in flight as rerolled, inside the caller's transaction — set
@@ -87,7 +100,17 @@ export async function countRerollsForGame(seasonPlayerId: string, gameId: string
   const rows = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(gameRolls)
-    .where(and(eq(gameRolls.seasonPlayerId, seasonPlayerId), eq(gameRolls.gameId, gameId), eq(gameRolls.status, "rerolled")));
+    .where(and(
+      eq(gameRolls.seasonPlayerId, seasonPlayerId),
+      eq(gameRolls.gameId, gameId),
+      eq(gameRolls.status, "rerolled"),
+      // Technical replacements keep the ordinary reroll allowance, even if the option is later disabled.
+      notExists(db.select({ id: rerollRequests.id }).from(rerollRequests).where(and(
+        eq(rerollRequests.gameRollId, gameRolls.id),
+        eq(rerollRequests.status, "approved"),
+        eq(rerollRequests.technical, true),
+      ))),
+    ));
   return rows[0]?.n ?? 0;
 }
 

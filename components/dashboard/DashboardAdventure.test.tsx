@@ -5,7 +5,9 @@ import type { BoardJourney, WheelOutcome } from "@/lib/engine";
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
+import type { LighthouseProgress } from "@/lib/modules/season/service/lighthouse";
 import { DashboardAdventure } from "./DashboardAdventure";
+import { InventoryLauncher } from "./InventoryLauncher";
 import { useTurnFeedbackAction, type TurnFeedbackResult } from "./turn-feedback";
 
 const transport = vi.hoisted(() => ({
@@ -14,6 +16,10 @@ const transport = vi.hoisted(() => ({
   router: { refresh: vi.fn() },
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => transport.router }));
+vi.mock("@/lib/modules/iee/actions/peer-inventory", () => ({
+  getPeerInventoryAction: async () => ({ items: [], statuses: [], itemsHidden: false }),
+}));
+vi.mock("@/lib/modules/iee/actions", () => ({ useItemAction: vi.fn(), pickGamesAction: vi.fn() }));
 vi.mock("@/components/realtime/realtime-provider", () => ({
   useRealtime: () => ({ connected: transport.connected, connects: 1 }),
   useRealtimeEvent: (room: string, event: string, fn: (data: unknown) => void) => {
@@ -37,14 +43,22 @@ function Submit({ result }: { result: TurnFeedbackResult | Promise<TurnFeedbackR
   return <button onClick={() => void send({}, new FormData())}>Submit</button>;
 }
 
-function mount(result: TurnFeedbackResult | Promise<TurnFeedbackResult>) {
+function mount(
+  result: TurnFeedbackResult | Promise<TurnFeedbackResult>,
+  withInventory = false,
+  milestones?: { positions: number[]; reached: number[] },
+  lighthouse?: LighthouseProgress,
+) {
   return render(
     <I18nProvider locale="en" t={t}>
       <DashboardAdventure
         userId="u" seasonId="s" seasonSlug="run" entries={{}} loop={false} theme="fantasy" cells={cells}
+        milestones={milestones}
+        lighthouse={lighthouse}
         cellSettings={{ size: 2, loop: false, perCellGenre: true, wheels: true, challenges: false }}
-        roster={[{ seasonPlayerId: "p", username: "ada", position: 0 }, { seasonPlayerId: "q", username: "eve", position: 1 }]}
+        roster={[{ seasonPlayerId: "p", username: "ada", position: 0 }, { seasonPlayerId: "q", username: "eve", position: 1, canInspectInventory: withInventory }]}
         player={{ seasonPlayerId: "p", username: "ada", position: 0 }}
+        equipment={withInventory && <InventoryLauncher userId="u" items={[]} statuses={[]} targets={[]} allowTargeting />}
       >
         <Submit result={result} />
       </DashboardAdventure>
@@ -69,6 +83,72 @@ afterEach(() => {
 });
 
 describe("dashboard movement and private rewards", () => {
+  it("keeps the runner's confirmed light visible with the map folded", () => {
+    const m = t.board.lighthouse;
+    mount({}, false, undefined, { contributors: 2, target: 3, contributed: true, lit: false });
+    fireEvent.click(screen.getByRole("button", { name: `${t.core.dashboard.route} #0` }));
+    const lighthouse = within(screen.getByRole("region", { name: m.heading }));
+    expect(lighthouse.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("2");
+    expect(lighthouse.getByText(m.contributed)).toBeTruthy();
+    expect(lighthouse.queryByText(m.join)).toBeNull();
+    expect(lighthouse.queryByText(m.lit)).toBeNull();
+  });
+
+  it("keeps checkpoint progress and the reward in HQ while the map is folded", () => {
+    const m = t.board.milestones;
+    mount({}, false, { positions: [1], reached: [] });
+    const toggle = screen.getByRole("button", { name: `${t.core.dashboard.route} #0` });
+    const point = format(m.point, { n: 1 });
+    expect(screen.getByRole("button", { name: point })).toBeTruthy();
+    fireEvent.click(toggle);
+    const strip = within(screen.getByRole("region", { name: m.heading }));
+    expect(strip.getByText(point)).toBeTruthy();
+    expect(strip.getByText(format(m.next, { n: 1, distance: 1 }))).toBeTruthy();
+    expect(strip.getByText(format(m.progress, { count: 0, total: 1 }))).toBeTruthy();
+    expect(strip.getByText(m.reward)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: point })).toBeTruthy();
+  });
+
+  it("waits for the peer preview to close before revealing a reward", async () => {
+    mount({}, true);
+    const title = format(t.iee.panel.peer.title, { name: "eve" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: title })); });
+    const preview = screen.getByRole("dialog", { name: title });
+    act(() => transport.handlers.get("user:u/board:result")?.({ wheel }));
+    expect(screen.getAllByRole("dialog")).toEqual([preview]);
+    fireEvent.click(within(preview).getByRole("button", { name: t.core.dashboard.close }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(within(screen.getByRole("dialog")).getByText(t.iee.wheel.gotNothing)).toBeTruthy();
+  });
+
+  it("holds a private reward until the player closes the inventory", async () => {
+    mount({}, true);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(t.iee.panel.openBag, "i") }));
+    const bag = screen.getByRole("dialog", { name: t.iee.panel.inventory });
+    act(() => transport.handlers.get("user:u/board:result")?.({ wheel }));
+    expect(screen.getAllByRole("dialog")).toEqual([bag]);
+    fireEvent.click(within(bag).getByRole("button", { name: t.core.dashboard.close }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(within(screen.getByRole("dialog")).getByText(t.iee.wheel.gotNothing)).toBeTruthy();
+  });
+
+  it("keeps the game and board link available when folded and opens the route for a confirmed turn", async () => {
+    mount({ journey: move });
+    const toggle = screen.getByRole("button", { name: `${t.core.dashboard.route} #0` });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: t.board.reference.guide })).toBeNull();
+    expect(screen.getByRole("link", { name: t.board.adventure.openBoard }).getAttribute("href"))
+      .toBe("/seasons/run/board?cell=0#adventure-map");
+    await act(async () => { fireEvent.click(screen.getByText("Submit")); });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    fireEvent.click(screen.getByRole("button", { name: t.board.adventure.skip }));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("#1");
+  });
+
   it("keeps an unconfirmed result at the last known cell and ignores other participants", async () => {
     mount({});
     await act(async () => { fireEvent.click(screen.getByText("Submit")); });

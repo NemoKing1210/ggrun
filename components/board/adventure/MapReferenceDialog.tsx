@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ArrowRightIcon, BookOpenIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { PeerInventoryButton } from "@/components/dashboard/PeerInventoryButton";
 import { IeeArtTile } from "@/components/iee/IeeArtTile";
 import { AvatarBadge } from "@/components/ui/AvatarBadge";
 import { Modal } from "@/components/ui/Modal";
@@ -26,6 +27,7 @@ type Props = {
   objects: readonly BoardObjectView[];
   loop: boolean;
   rulesHref: string;
+  field?: boolean;
 };
 
 const subheading = "mb-2 font-display text-sm font-semibold uppercase tracking-wide text-foreground";
@@ -73,9 +75,12 @@ export function MapPlayerList({ players }: { players: readonly AdventurePlayer[]
               : <PresenceAvatar username={player.username} displayName={name} avatarUrl={player.avatarUrl}
                   lastSeenAt={player.lastSeenAt} locale={locale} href={profile} size="sm" />}
             <div className="min-w-0 flex-1 break-words">
-              <Link href={profile} className="font-semibold text-amber hover:underline">
-                {name}
-              </Link>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <Link href={profile} className="min-w-0 font-semibold text-amber hover:underline">
+                  {name}
+                </Link>
+                {player.canInspectInventory && <PeerInventoryButton player={player} />}
+              </div>
               <div className="flex flex-wrap gap-x-3 text-xs text-dim">
                 {player.status && <span>{t.core.playerStatuses[player.status]}</span>}
                 {player.balancePoints != null && <span>{t.board.cell.balance} · {player.balancePoints}</span>}
@@ -104,7 +109,7 @@ export function MapPlayerList({ players }: { players: readonly AdventurePlayer[]
   );
 }
 
-export function MapReferenceDialog({ target, onClose, cells, players, objects, loop, rulesHref }: Props) {
+export function MapReferenceDialog({ target, onClose, cells, players, objects, loop, rulesHref, field }: Props) {
   const { t } = useI18n();
   const { reference, adventure } = t.board;
   let title: string = reference.guide;
@@ -143,7 +148,7 @@ export function MapReferenceDialog({ target, onClose, cells, players, objects, l
           <h4 className={subheading}>{reference.flow}</h4>
           <p className="text-sm leading-relaxed">{reference.flowText} {loop ? t.rules.loopHintActive : t.rules.loopHintLinear}</p>
           <h4 className={`mt-4 ${subheading}`}>{reference.markers}</h4>
-          <p className="text-sm leading-relaxed">{reference.markersText}</p>
+          <p className="text-sm leading-relaxed">{field ? t.board.field.guide : reference.markersText}</p>
           <dl className="mt-3 divide-y divide-dim/25 border-y border-dim/25">
             {Array.from(new Set(cells.map((cell) => cell.cellType))).map((type) => (
               <div key={type} className="grid gap-1 py-2 sm:grid-cols-[minmax(7rem,0.6fr)_1.4fr] sm:gap-3">

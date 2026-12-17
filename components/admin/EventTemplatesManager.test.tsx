@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
 import { createEventTemplateAction, updateEventTemplateAction } from "@/lib/modules/iee/actions";
+import { CHALLENGE_IDEAS } from "./challenge-ideas";
 
 import {
   EventTemplatesManager,
@@ -74,6 +75,63 @@ describe("EventTemplatesManager", () => {
   });
 
   afterEach(cleanup);
+
+  it("uses a fresh key even for hidden or inactive copies and sends only the edited draft", async () => {
+    const idea = e.ideas.gg_first_move;
+    const { container } = renderManager([
+      template({ key: "gg_first_move" }),
+      template({ id: "tpl-2", key: "gg_first_move_2", isActive: false }),
+    ], { items: [{ key: "genre_pick", label: "Genre Pick" }] });
+    fireEvent.change(screen.getByPlaceholderText(filters.searchPlaceholder), { target: { value: "absent" } });
+    fireEvent.click(screen.getByText(e.ideas.heading));
+    fireEvent.click(screen.getByRole("button", { name: format(e.ideas.useTitle, { title: idea.title }) }));
+    const save = screen.getByRole("button", { name: e.save });
+    const form = save.closest("form")!;
+    expect(createTpl).not.toHaveBeenCalled();
+    expect(Object.fromEntries(new FormData(form))).toMatchObject({
+      key: "gg_first_move_3", title: idea.title, descriptionMd: idea.descriptionMd,
+      requiresProof: "true", rewardItemKey: "genre_pick", rewardPoints: "", defaultDeadlineHours: "",
+    });
+    fireEvent.change(form.querySelector('[name="title"]')!, { target: { value: "My opening task" } });
+    fireEvent.change(form.querySelector('[name="rewardPoints"]')!, { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("switch", { name: f.requiresProof }));
+    createTpl.mockResolvedValueOnce({ error: "Try a different key" }).mockResolvedValueOnce({ ok: "Saved" });
+    fireEvent.click(save);
+    expect((await screen.findByRole("alert")).textContent).toBe("Try a different key");
+    const data = createTpl.mock.calls[0][1];
+    expect(data.has("id")).toBe(false);
+    expect(Object.fromEntries(data)).toMatchObject({ title: "My opening task", rewardPoints: "3", requiresProof: "false" });
+    expect(Object.fromEntries(new FormData(form))).toEqual(Object.fromEntries(data));
+    fireEvent.change(form.querySelector('[name="key"]')!, { target: { value: "first_attempt" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(container.querySelector('input[name="key"]')).toBeNull());
+    expect(createTpl.mock.calls[1][1].get("key")).toBe("first_attempt");
+    expect(updateTpl).not.toHaveBeenCalled();
+  });
+
+  it.each(["en", "ru", "uk"] as const)("offers all categories as editable %s drafts even without a reward catalog", (locale) => {
+    const dictionary = getDictionary(locale);
+    const labels = dictionary.iee.admin.events;
+    render(
+      <I18nProvider locale={locale} t={dictionary}>
+        <EventTemplatesManager templates={[]} items={[]} effects={[]} usage={{}} />
+      </I18nProvider>,
+    );
+    const tracks = dictionary.iee.challengeTracks;
+    for (const track of Object.values(tracks)) expect(screen.getAllByText(track).length).toBeGreaterThanOrEqual(2);
+    for (const { key } of CHALLENGE_IDEAS) {
+      const choice = labels.ideas[key];
+      fireEvent.click(screen.getByRole("button", { name: format(labels.ideas.useTitle, { title: choice.title }) }));
+      const form = screen.getByRole("button", { name: labels.save }).closest("form")!;
+      expect(form.checkValidity()).toBe(true);
+      expect(Object.fromEntries(new FormData(form))).toMatchObject({
+        key, title: choice.title, descriptionMd: choice.descriptionMd, rewardPoints: "1",
+        rewardItemKey: "", rewardEffectKey: "", defaultDeadlineHours: "", requiresProof: "true",
+      });
+      fireEvent.click(screen.getByRole("button", { name: labels.cancel }));
+    }
+    expect(createTpl).not.toHaveBeenCalled();
+  });
 
   it("renders the empty label when there are no templates", () => {
     const { container } = renderManager([]);

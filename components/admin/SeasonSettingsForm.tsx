@@ -56,6 +56,9 @@ import { f2gFilterSupport } from "@/lib/modules/catalog/pool/freetogame-taxonomy
 import { DEFAULT_SEASON_CONFIG } from "@/lib/engine";
 import { resolveBoardTheme } from "@/lib/engine/config/board-theme";
 import { routeFromTemplate } from "@/lib/engine/board/route";
+import { plannedBypassRanges } from "@/lib/engine/board/bypass";
+import { chapterLayoutChanged } from "@/lib/engine/board/milestones";
+import { expeditionChanged } from "@/lib/engine/board/expedition";
 import { BoardRouteEditor } from "./BoardRouteEditor";
 import { IeeStage, type EventOption, type IeeStageCatalog } from "@/components/admin/IeeStage";
 import {
@@ -236,14 +239,25 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
   const boardTotalSpecials = cfg.board.bonusCount + cfg.board.penaltyCount + cfg.board.teleportCount + cfg.board.eventCount;
   const boardNormal = Math.max(0, cfg.board.size - boardTotalSpecials - (cfg.board.loop ? 1 : 2));
   const boardValid = boardTotalSpecials <= cfg.board.size - (cfg.board.loop ? 1 : 2);
+  const movedChapters = !isNewSeason && chapterLayoutChanged(initialConfig, cfg);
+  const movedSites = !isNewSeason && expeditionChanged(initialConfig, cfg);
+  const bypassRanges = plannedBypassRanges(cfg);
   const setBoard = (patch: Partial<SeasonConfig["board"]>) =>
-    updateCfg((c) => ({ ...c, board: { ...c.board, ...patch } }));
+    updateCfg((c) => {
+      const board = { ...c.board, ...patch };
+      if (patch.bypasses === false) delete board.bypasses;
+      return { ...c, board };
+    });
   const setDice = (patch: Partial<SeasonConfig["dice"]>) =>
     updateCfg((c) => ({ ...c, dice: { ...c.dice, ...patch } }));
   const setPoints = (patch: Partial<SeasonConfig["points"]>) =>
     updateCfg((c) => ({ ...c, points: { ...c.points, ...patch } }));
   const setRerolls = (patch: Partial<SeasonConfig["rerolls"]>) =>
-    updateCfg((c) => ({ ...c, rerolls: { ...c.rerolls, ...patch } }));
+    updateCfg((c) => {
+      const rerolls = { ...c.rerolls, ...patch };
+      if (patch.technicalReplacements === false) delete rerolls.technicalReplacements;
+      return { ...c, rerolls };
+    });
   const setModeration = (patch: Partial<SeasonConfig["moderation"]>) =>
     updateCfg((c) => ({ ...c, moderation: { ...(c.moderation ?? { completionRequireApproval: false }), ...patch } }));
   const setGamePool = (patch: Partial<SeasonConfig["gamePool"]>) =>
@@ -283,6 +297,12 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
     updateCfg((c) => {
       const reset = resetStageOfConfig(c, activeTab);
       if (activeTab === "board" && c.board.route) reset.board = { ...reset.board, route: routeFromTemplate("trail") };
+      if (!isNewSeason && initialConfig.iee.routeChapters && activeTab === "iee") {
+        reset.iee = { ...reset.iee, routeChapters: true };
+      }
+      if (!isNewSeason && initialConfig.iee.expedition && activeTab === "iee") {
+        reset.iee = { ...reset.iee, expedition: initialConfig.iee.expedition };
+      }
       return reset;
     });
     if (activeTab === "templates") setTplSnapshot(null);
@@ -326,6 +346,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
     formData.set("points_resetBalanceAfterUse", cfg.points.resetBalanceAfterUse ? "true" : "false");
     formData.set("board_size", String(cfg.board.size));
     formData.set("board_loop", cfg.board.loop ? "true" : "false");
+    formData.set("board_bypasses", cfg.board.bypasses ? "true" : "false");
     formData.set("board_bonusCount", String(cfg.board.bonusCount));
     formData.set("board_penaltyCount", String(cfg.board.penaltyCount));
     formData.set("board_teleportCount", String(cfg.board.teleportCount));
@@ -338,6 +359,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
     formData.set("rerolls_allowed", cfg.rerolls.allowed ? "true" : "false");
     formData.set("rerolls_limitPerGame", String(cfg.rerolls.limitPerGame));
     formData.set("rerolls_requireApproval", cfg.rerolls.requireApproval ? "true" : "false");
+    formData.set("rerolls_technicalReplacements", cfg.rerolls.technicalReplacements ? "true" : "false");
     formData.set("moderation_completionRequireApproval", cfg.moderation.completionRequireApproval ? "true" : "false");
     formData.set("gamePool_source", cfg.gamePool.source);
     formData.set("gamePool_provider", cfg.gamePool.provider);
@@ -597,6 +619,14 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
                     label={t.admin.settings.rerollWithoutApprovalLabel}
                     description={t.admin.settings.rerollWithoutApprovalDescription}
                   />
+                  <div className="space-y-2 border-y border-dim/20 py-3">
+                    <Switch
+                      checked={!!cfg.rerolls.technicalReplacements}
+                      onChange={(v) => setRerolls({ technicalReplacements: v })}
+                      label={t.admin.settings.technicalReplacementsLabel}
+                    />
+                    <p className="text-sm leading-snug text-zinc-300">{t.admin.settings.technicalReplacementsDescription}</p>
+                  </div>
                   <Switch
                     checked={!(cfg.moderation?.completionRequireApproval ?? false)}
                     onChange={(v) => setModeration({ completionRequireApproval: !v })}
@@ -636,6 +666,34 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
                     description={t.admin.settings.loopDescription}
                   />
                 </div>
+              </div>
+
+              <div className="hud-card space-y-2 p-4">
+                <Switch
+                  checked={!!cfg.board.bypasses}
+                  disabled={cfg.board.loop}
+                  onChange={(v) => setBoard({ bypasses: v })}
+                  label={t.admin.settings.bypassesLabel}
+                />
+                <p className="text-sm leading-snug text-zinc-300">
+                  {cfg.board.loop ? t.admin.settings.bypassesLoop : t.admin.settings.bypassesDescription}
+                </p>
+                {!cfg.board.loop && cfg.board.bypasses && (
+                  <div className="space-y-2 border-l-2 border-amber/60 pl-3 text-sm leading-snug text-zinc-300">
+                    <p>{t.admin.settings.bypassesSetup}</p>
+                    {cfg.board.distribution !== "manual" && (
+                      <>
+                        <p>{t.admin.settings.bypassesRegenerate}</p>
+                        <p className="text-amber [overflow-wrap:anywhere]" aria-live="polite">
+                          {bypassRanges.length ? format(t.admin.settings.bypassesRanges, {
+                            ranges: bypassRanges.map(({ first, last }) => `${first}–${last}`).join(" · "),
+                          }) : t.admin.settings.bypassesUnavailable}
+                        </p>
+                        {!!bypassRanges.length && !cfg.points.bonusAddsToRollOnPass && <p>{t.admin.settings.bypassesSteps}</p>}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -728,6 +786,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
           {activeTab === "iee" && (
             <IeeStage
               cfg={cfg}
+              chaptersLocked={!isNewSeason}
               onChange={updateCfg}
               events={eventOptions}
               catalog={ieeCatalog}
@@ -1195,6 +1254,15 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
           })()}
         </div>
 
+        {(movedChapters || movedSites) && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-t border-amber/30 bg-amber/5 px-5 py-3 text-sm">
+            <p className="min-w-0 flex-[1_1_18rem]">{movedChapters ? t.core.errors.adminChaptersLocked : t.core.errors.adminExpeditionLocked}</p>
+            <button type="button" className="hud-btn min-h-11" onClick={() => {
+              const { size, loop, route } = initialConfig.board;
+              setBoard({ size, loop, ...(movedChapters && { route }) });
+            }}>{movedChapters ? t.admin.settings.restoreChapters : t.admin.settings.restoreExpedition}</button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 bg-[#0f0f0f] px-5 py-3">
           <div className="flex flex-wrap items-center gap-3">
             <button
@@ -1221,7 +1289,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
               onClick={() => {
                 confirmRef.current = activeTab;
               }}
-              disabled={pending || !boardValid}
+              disabled={pending || !boardValid || movedChapters || movedSites}
               className="hud-btn hud-btn-primary px-5 py-2 disabled:opacity-50"
             >
               {isLastPendingStage ? t.admin.settings.finishSetup : t.admin.settings.confirmStage}
@@ -1236,7 +1304,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
       {state?.ok && <div className="hud-card p-3 bg-emerald-950/30 border-emerald-800 text-sm text-emerald-300 [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">{state.ok}</div>}
 
       <div className="flex gap-3 justify-end">
-        <button type="submit" disabled={pending || !boardValid} className="hud-btn hud-btn-primary px-6 py-2 disabled:opacity-50">
+        <button type="submit" disabled={pending || !boardValid || movedChapters || movedSites} className="hud-btn hud-btn-primary px-6 py-2 disabled:opacity-50">
           {pending ? t.admin.settings.savingButton : t.admin.settings.saveButton}
         </button>
       </div>

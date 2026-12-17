@@ -25,10 +25,11 @@ export function PageHeader({
   );
 }
 
-export function EmptyState({ children }: { children: React.ReactNode }) {
+export function EmptyState({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="hud-card p-8 text-center text-dim">
       <p className="font-mono text-sm uppercase tracking-widest">{children}</p>
+      {action && <div className="mt-4 flex justify-center text-foreground">{action}</div>}
     </div>
   );
 }

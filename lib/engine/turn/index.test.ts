@@ -49,6 +49,50 @@ function play(over: Partial<PlayTurnInput> = {}) {
   });
 }
 
+describe("playTurn — bypass", () => {
+  const config = { ...CONFIG, board: { ...CONFIG.board, bypasses: true } };
+  const cellAt = board({
+    2: { cellType: "bonus", config: { amount: 4 } },
+    4: { cellType: "penalty", config: { amount: 3 } },
+    5: { cellType: "event", config: {} },
+  });
+  const input = { config, position: 0, cellAt };
+  it("compares all six throws with and without the lane, including the lost reward", () => {
+    const main = [];
+    for (let face = 1; face <= 6; face++) {
+      const base = { ...input, diceRng: showing(face) };
+      const primary = play(base);
+      const alternate = play({ ...base, bypass: "2:4" });
+      main.push([primary.finalBalance, primary.wheel]);
+      expect(alternate.finalPosition).toBe(primary.finalPosition);
+      expect(alternate.finalBalance).toBe(5);
+      expect(alternate.wheel).toBeNull();
+      expect(alternate.moveLedger).toBeNull();
+      if (face === 2 || face === 4) {
+        expect(alternate.bypassed).toBe(true);
+        expect(alternate.landed?.cellType).toBe("normal");
+      } else {
+        expect(alternate).toEqual(primary);
+      }
+    }
+    expect(main).toEqual([[5, null], [9, "positive"], [5, null], [2, "negative"], [5, null], [5, null]]);
+  });
+
+  it("does not suppress effects on a stale, conflicting or forced route", () => {
+    const lane = { ...input, bypass: "2:4" };
+    for (const turn of [
+      play({ ...lane, bypass: "4:2" }),
+      play({ ...lane, config: CONFIG }),
+      play({ ...lane, stopAt: 3 }),
+      play({ ...lane, hooks: statuses({ afterMovement: { forcedPosition: 4 } }).hooks }),
+    ]) {
+      expect(turn.bypassed).toBe(false);
+      expect(turn.finalBalance).toBe(2);
+      expect(turn.wheel).toBe("negative");
+    }
+  });
+});
+
 describe("playTurn — a plain turn", () => {
   it("moves by the dice and lands on the cell where the move ends", () => {
     const turn = play();
@@ -336,6 +380,83 @@ describe("playTurn — the reaction window, step 4 (wave B, spec §7.4)", () => 
   });
 });
 
+const STOP_CONFIG: SeasonConfig = { ...CONFIG, iee: { ...CONFIG.iee, enabled: true, tacticalStops: true } };
+
+function planned(over: Partial<PlayTurnInput> = {}) {
+  return play({ config: STOP_CONFIG, stopAt: 12, ...over });
+}
+
+describe("playTurn — tactical stops", () => {
+  it("shortens the walk without changing the throw, then resolves the chosen cell", () => {
+    const s = statuses();
+    const turn = planned({
+      hooks: s.hooks,
+      cellAt: board({ 12: { cellType: "bonus", config: { amount: 2 } } }),
+    });
+    expect(turn).toMatchObject({
+      stoppedByChoice: true, diceResults: [4], result: 4, movedTo: 12, finalPosition: 12,
+      moveLedger: { delta: 2, reason: "bonus" }, finalBalance: 7, wheel: "positive",
+    });
+    expect(turn.segments).toEqual([{ kind: "walk", from: 10, to: 12, steps: 2 }]);
+    expect(s.calls.find((c) => c.hook === "onOutcome")?.turn.toPosition).toBe(12);
+  });
+
+  it("records the walk to the target separately from a teleport to the finish", () => {
+    const turn = planned({ cellAt: board({
+      12: { cellType: "teleport", config: { target: 39 } },
+      39: { cellType: "finish", config: {} },
+    }) });
+    expect(turn).toMatchObject({ stoppedByChoice: true, movedTo: 12, finalPosition: 39, reachedFinish: true });
+    expect(turn.segments).toEqual([
+      { kind: "walk", from: 10, to: 12, steps: 2 },
+      { kind: "teleport", from: 12, to: 39, steps: 0 },
+    ]);
+  });
+
+  it.each([1, 2])("keeps the charge on a short or exact throw of %d", (face) => {
+    expect(planned({ diceRng: showing(face) })).toMatchObject({ stoppedByChoice: false, movedTo: 10 + face });
+  });
+
+  it("checks the distance after a reaction and all step modifiers", () => {
+    const react = () => ({ reroll: false, bestOfTwo: false, rerollValues: [], resultDelta: -2, resultCap: null });
+    expect(planned({ react })).toMatchObject({ stoppedByChoice: false, movedTo: 12 });
+    const longer = statuses({ afterMovement: { stepsDelta: 1 } });
+    expect(planned({ react, hooks: longer.hooks })).toMatchObject({ stoppedByChoice: true, movedTo: 12 });
+    const shorter = statuses({ afterMovement: { stepsDelta: -3 } });
+    expect(planned({ hooks: shorter.hooks })).toMatchObject({ stoppedByChoice: false, movedTo: 11 });
+  });
+
+  it("ignores an absent or invalid target, including a missing cell and a finish", () => {
+    for (const stopAt of [undefined, 9, 10, 11.5, 39, 40, NaN]) {
+      expect(planned({ stopAt })).toMatchObject({ stoppedByChoice: false, movedTo: 14 });
+    }
+    expect(planned({ cellAt: () => null })).toMatchObject({ stoppedByChoice: false, movedTo: 14 });
+    const finish = board({ 12: { cellType: "finish", config: {} } });
+    expect(planned({ cellAt: finish })).toMatchObject({ stoppedByChoice: false, movedTo: 14 });
+  });
+
+  it("keeps the ordinary turn when either feature is off or the board loops", () => {
+    for (const config of [
+      { ...STOP_CONFIG, iee: { ...STOP_CONFIG.iee, enabled: false } },
+      { ...STOP_CONFIG, iee: { ...STOP_CONFIG.iee, tacticalStops: false } },
+      { ...STOP_CONFIG, board: { ...STOP_CONFIG.board, loop: true } },
+    ]) {
+      expect(planned({ config })).toEqual(play({ config }));
+    }
+  });
+
+  it("requires a regular forward pass even when a direction rule turns a drop forward", () => {
+    const hooks = statuses({ afterDice: { reverseLowerHalf: true } }).hooks;
+    const drop = planned({ hooks, turn: { outcome: "dropped", rollSeq: 5 } });
+    expect(drop).toMatchObject({ direction: "forward", stoppedByChoice: false, movedTo: 18 });
+    expect(planned({ hooks, diceRng: showing(2) })).toMatchObject({ direction: "back", stoppedByChoice: false, movedTo: 8 });
+    const forced = statuses({ afterMovement: { forcedPosition: 18 } });
+    expect(planned({ hooks: forced.hooks })).toMatchObject({ stoppedByChoice: false, movedTo: 18 });
+    const cancelled = statuses({ afterMovement: { cancelMove: true } });
+    expect(planned({ hooks: cancelled.hooks })).toMatchObject({ stoppedByChoice: false, movedTo: 10, landed: null });
+  });
+});
+
 describe("playTurn — objects on the way (wave D, spec §7.7)", () => {
   /** An object that answers every move the same way and remembers what it was told. */
   function object(instanceId: string, answer: Partial<ObjectAnswer> = {}) {
@@ -350,6 +471,22 @@ describe("playTurn — objects on the way (wave D, spec §7.7)", () => {
     return Object.assign(it, { told });
   }
   const standing = (objects: Record<number, TurnObject>) => (position: number) => objects[position] ?? null;
+
+  it.each([11, 12])("an object stopping the walk at %d takes precedence over a tactical stop", (at) => {
+    const trap = object("trap", { stop: true, push: -1, spin: "negative" });
+    const turn = planned({ objectAt: standing({ [at]: trap }) });
+    expect(turn).toMatchObject({ stoppedByChoice: false, movedTo: at - 1, landed: null, wheel: "negative" });
+    expect(trap.told).toHaveLength(1);
+  });
+
+  it.each([11, 12])("a spring at %d can turn an exact landing into a tactical stop", (at) => {
+    const spring = object("spring", { extend: 2 });
+    const beyond = object("beyond", { stop: true });
+    const turn = planned({ diceRng: showing(2), objectAt: standing({ [at]: spring, 13: beyond }) });
+    expect(turn).toMatchObject({ stoppedByChoice: true, movedTo: 12, landed: { position: 12 } });
+    expect(spring.told).toHaveLength(1);
+    expect(beyond.told).toHaveLength(0);
+  });
 
   it("counts complete laps in either direction and stops at the first object on the path", () => {
     const config = { ...CONFIG, board: { ...CONFIG.board, size: 4, loop: true } };
@@ -509,7 +646,7 @@ describe("walkPath — the move's walk (wave D, spec §7.7)", () => {
   });
 
   it("no objects, no move or a cancelled move: the walk ends where the move does", () => {
-    expect(walkPath({ from: 2, to: 5, back: false, board: line, cancelled: false, turn })).toEqual({ end: 5, steps: 3, stoppedAt: null, push: 0, spin: null, fired: [] });
+    expect(walkPath({ from: 2, to: 5, back: false, board: line, cancelled: false, turn })).toEqual({ end: 5, steps: 3, stoppedAt: null, stoppedByChoice: false, push: 0, spin: null, fired: [] });
     expect(walkPath({ from: 2, to: 2, back: false, board: line, cancelled: false, objectAt: meets([2]).objectAt, turn }).fired).toEqual([]);
     expect(walkPath({ from: 2, to: 5, back: false, board: line, cancelled: true, objectAt: meets([3]).objectAt, turn }).fired).toEqual([]);
   });

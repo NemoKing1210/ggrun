@@ -43,6 +43,7 @@ const dbFake = vi.hoisted(() => {
     c.where = () => c;
     c.orderBy = () => c;
     c.limit = () => c;
+    c.for = () => c;
     c.groupBy = () => c;
     c.innerJoin = () => c;
     c.leftJoin = () => c;
@@ -354,40 +355,42 @@ describe("changeSeasonStatus", () => {
   ];
 
   it.each(legal)("allows %s -> %s and records the transition", async (from, to) => {
-    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: from }));
+    dbFake.selectResults.push([season({ status: from })]);
     if (to === "active") dbFake.selectResults.push([]);
 
     await changeSeasonStatus(SEASON_ID, to);
 
-    expect(updateValues(seasons)[0]).toMatchObject({ status: to });
-    if (to === "active") expect(updateValues(seasons)[0]!.startedAt).toBeInstanceOf(Date);
-    if (to === "finished") expect(updateValues(seasons)[0]!.finishedAt).toBeInstanceOf(Date);
-    if (to !== "active" && to !== "finished") {
-      expect(updateValues(seasons)[0]).not.toHaveProperty("startedAt");
-      expect(updateValues(seasons)[0]).not.toHaveProperty("finishedAt");
-    }
+    expect(updateValues(seasons)).toEqual([{
+      status: to,
+      ...(from === "draft" && to === "active" && { startedAt: expect.any(Date) }),
+      ...(to === "finished" && { finishedAt: expect.any(Date) }),
+    }]);
     expect(eventsInfra.logAdminAction).toHaveBeenCalledWith({
       actorId: ACTOR.id,
       actionType: `season_status_${to}`,
       targetType: "season",
       targetId: SEASON_ID,
-    });
+      payload: { from, to },
+    }, expect.objectContaining({ tx: dbFake.db }));
   });
 
-  it("resets every participant when a season starts", async () => {
-    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "paused", slug: "run-1", title: "Run 1" }));
-    dbFake.selectResults.push([]);
+  it.each([
+    [{}, 0],
+    [{ points: { startingBalance: 25 } }, 25],
+    [{ points: { startingBalance: -1 } }, 0],
+  ] as const)("initializes the roster on first launch with settings %j", async (config, balancePoints) => {
+    dbFake.selectResults.push([season({ status: "draft", config })], []);
 
     await changeSeasonStatus(SEASON_ID, "active");
 
     expect(updateValues(seasonPlayers)).toEqual([
-      { position: 0, balancePoints: 0, streakPass: 0, streakDrop: 0 },
+      { position: 0, balancePoints, streakPass: 0, streakDrop: 0 },
     ]);
     expect(eventsInfra.logEvent).toHaveBeenCalledWith({
       seasonId: SEASON_ID,
       eventType: "season_started",
       payload: {},
-    });
+    }, expect.objectContaining({ tx: dbFake.db }));
     expect(notifications.notifySeasonParticipants).toHaveBeenCalledWith(SEASON_ID, "season_started", {
       seasonId: SEASON_ID,
       seasonSlug: "run-1",
@@ -395,9 +398,49 @@ describe("changeSeasonStatus", () => {
     });
   });
 
+  it.each([[0, 1], [3, 2], [10, 6]])("freezes the lighthouse goal for %i starting humans", async (count, target) => {
+    const config = { iee: { enabled: true, lighthouse: true } };
+    const humans = Array.from({ length: count }, (_, i) => ({ username: `runner-${i}` }));
+    dbFake.selectResults.push([season({ config })], [], [...humans, { username: "bot_abcdef12_1" }]);
+
+    await changeSeasonStatus(SEASON_ID, "active");
+
+    expect(eventsInfra.logEvent).toHaveBeenCalledWith({
+      seasonId: SEASON_ID,
+      eventType: "season_started",
+      payload: { lighthouseTarget: target },
+    }, expect.objectContaining({ tx: dbFake.db }));
+  });
+
+  it("resumes a paused season without changing its original start or any participant progress", async () => {
+    const config = { points: { startingBalance: 25 }, iee: { enabled: true, lighthouse: true } };
+    const paused = season({ status: "paused", startedAt: new Date(500), config });
+    dbFake.selectResults.push([paused], [], [{ username: "latecomer" }]);
+
+    await changeSeasonStatus(SEASON_ID, "active");
+
+    expect(updateValues(seasons)).toEqual([{ status: "active" }]);
+    expect(updateValues(seasonPlayers)).toEqual([]);
+    expect(dbFake.deletes).toEqual([]);
+    expect(dbFake.selectResults).toEqual([[{ username: "latecomer" }]]);
+    expect(eventsInfra.logEvent).not.toHaveBeenCalled();
+    expect(notifications.notifySeasonParticipants).not.toHaveBeenCalled();
+  });
+
+  it("never announces a start if the feed write aborts the transaction", async () => {
+    dbFake.selectResults.push([season()], []);
+    const announce = vi.fn();
+    eventsInfra.logAdminAction.mockImplementationOnce((_, transaction) => transaction.afterCommit.push(announce));
+    eventsInfra.logEvent.mockRejectedValueOnce(new Error("feed unavailable"));
+
+    await expect(changeSeasonStatus(SEASON_ID, "active")).rejects.toThrow("feed unavailable");
+
+    expect(announce).not.toHaveBeenCalled();
+    expect(notifications.notifySeasonParticipants).not.toHaveBeenCalled();
+  });
+
   it("swallows a notification failure on start", async () => {
-    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "draft" }));
-    dbFake.selectResults.push([]);
+    dbFake.selectResults.push([season()], []);
     notifications.notifySeasonParticipants.mockRejectedValue(new Error("socket down"));
 
     await expect(changeSeasonStatus(SEASON_ID, "active")).resolves.toBeUndefined();
@@ -405,36 +448,36 @@ describe("changeSeasonStatus", () => {
   });
 
   it("refuses an illegal transition with the from/to params and does not write", async () => {
-    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "draft" }));
+    dbFake.selectResults.push([season()]);
     await expect(changeSeasonStatus(SEASON_ID, "finished")).rejects.toMatchObject({
       code: "adminInvalidTransition",
       params: { from: "draft", to: "finished" },
     });
-    expect(dbFake.state.transactions).toBe(0);
+    expect(dbFake.updates).toEqual([]);
     expect(eventsInfra.logAdminAction).not.toHaveBeenCalled();
   });
 
   it("treats archived as terminal", async () => {
-    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "archived" }));
+    dbFake.selectResults.push([season({ status: "archived" })]);
     await expect(changeSeasonStatus(SEASON_ID, "active")).rejects.toMatchObject({
       code: "adminInvalidTransition",
       params: { from: "archived", to: "active" },
     });
   });
 
-  it("blocks starting a second active season and names the incumbent", async () => {
-    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "draft" }));
-    dbFake.selectResults.push([{ id: "other", title: "Other Run" }]);
+  it.each(["draft", "paused"] as const)("blocks %s -> active when another season is live", async (status) => {
+    dbFake.selectResults.push([season({ status })], [{ id: "other", title: "Other Run" }]);
 
     await expect(changeSeasonStatus(SEASON_ID, "active")).rejects.toMatchObject({
       code: "adminActiveSeasonExists",
       params: { title: "Other Run" },
     });
-    expect(dbFake.state.transactions).toBe(0);
+    expect(dbFake.updates).toEqual([]);
+    expect(eventsInfra.logAdminAction).not.toHaveBeenCalled();
   });
 
   it("reports a missing season", async () => {
-    seasonsRepo.getSeasonById.mockResolvedValue(null);
+    dbFake.selectResults.push([]);
     await expect(changeSeasonStatus(SEASON_ID, "active")).rejects.toMatchObject({
       code: "adminSeasonNotFound",
     });
@@ -445,7 +488,7 @@ describe("changeSeasonStatus", () => {
     await expect(changeSeasonStatus(SEASON_ID, "active")).rejects.toMatchObject({
       code: "adminStaffRequired",
     });
-    expect(seasonsRepo.getSeasonById).not.toHaveBeenCalled();
+    expect(dbFake.state.transactions).toBe(0);
   });
 });
 
@@ -549,12 +592,40 @@ describe("resetSeason", () => {
       actionType: "season_reset",
       targetType: "season",
       targetId: SEASON_ID,
-    });
+    }, expect.objectContaining({ tx: dbFake.db }));
     expect(eventsInfra.logEvent).toHaveBeenCalledWith({
       seasonId: SEASON_ID,
       eventType: "season_reset",
       payload: { by: ACTOR.id },
-    });
+    }, expect.objectContaining({ tx: dbFake.db }));
+  });
+
+  it("resets the lighthouse with a new goal from the current roster", async () => {
+    const config = { iee: { enabled: true, lighthouse: true } };
+    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "finished", config }));
+    dbFake.selectResults.push([], [{ id: "sp1" }, { id: "sp2" }], [{ username: "Ada" }, { username: "Tom" }]);
+    const announce = vi.fn();
+    eventsInfra.logEvent.mockImplementationOnce((_, transaction) => transaction.afterCommit.push(announce));
+
+    await resetSeason(SEASON_ID);
+
+    expect(eventsInfra.logEvent).toHaveBeenCalledWith({
+      seasonId: SEASON_ID,
+      eventType: "season_reset",
+      payload: { by: ACTOR.id, lighthouseTarget: 2 },
+    }, expect.objectContaining({ tx: dbFake.db }));
+    expect(announce).toHaveBeenCalledOnce();
+  });
+
+  it("never announces a reset if writing the new season event fails", async () => {
+    seasonsRepo.getSeasonById.mockResolvedValue(season({ status: "finished" }));
+    dbFake.selectResults.push([], []);
+    const announce = vi.fn();
+    eventsInfra.logAdminAction.mockImplementationOnce((_, transaction) => transaction.afterCommit.push(announce));
+    eventsInfra.logEvent.mockRejectedValueOnce(new Error("feed unavailable"));
+
+    await expect(resetSeason(SEASON_ID)).rejects.toThrow("feed unavailable");
+    expect(announce).not.toHaveBeenCalled();
   });
 
   it("falls back to the default balance when the stored config is invalid", async () => {
@@ -604,6 +675,61 @@ describe("resetSeason", () => {
 });
 
 describe("updateSeasonSettings", () => {
+  it("rejects duplicate or unavailable reservations before changing a season", async () => {
+    ieeRepo.getEventTemplatesByKeys.mockResolvedValue([]);
+    for (const iee of [
+      { events: ["a"], expedition: { bridge: "a" } },
+      { expedition: { bridge: "a", observatory: "a" } },
+      { expedition: { bridge: "retired" } },
+    ]) {
+      dbFake.selectResults.push([{ status: "draft", config: {} }]);
+      await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: { iee } })).rejects.toMatchObject({ code: "adminExpeditionPool" });
+    }
+    expect(dbFake.updates).toEqual([]);
+  });
+
+  it("reserves the team reward in the season catalog even without a regular pool", async () => {
+    const iee = { enabled: true, expedition: { bridge: "plan", target: 2 } };
+    ieeRepo.getEventTemplatesByKeys.mockResolvedValue([{ key: "plan", reward: { itemKey: "genre_pick" } }]);
+    dbFake.selectResults.push([{ status: "draft", config: {} }], [{ id: "board-1" }], generateBoardCells(DEFAULT_SEASON_CONFIG));
+    await updateSeasonSettings({ seasonId: SEASON_ID, config: { iee }, catalog: [] });
+    expect(catalog.saveSeasonCatalog).toHaveBeenCalledWith(dbFake.db, SEASON_ID, [], { requiredSlugs: ["genre_pick"] });
+  });
+
+  it.each(["active", "paused", "finished"])("keeps team goals and their positions stable in a %s season", async (status) => {
+    const config = { iee: { enabled: true, expedition: { bridge: "plan", target: 2 } } };
+    for (const edit of [{ board: { size: 12 } }, { iee: {} }, { iee: { expedition: { bridge: "plan", target: 1 } } }]) {
+      dbFake.selectResults.push([{ status, config }]);
+      await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: edit })).rejects.toMatchObject({ code: "adminExpeditionLocked" });
+    }
+    expect(dbFake.updates).toEqual([]);
+  });
+  it.each(["active", "paused", "finished"])("keeps the original checkpoint scheme in a %s season", async (status) => {
+    const config = SeasonConfigSchema.parse({ iee: { enabled: true, milestones: true, routeChapters: true } });
+    for (const edit of [
+      { ...config, iee: { ...config.iee, routeChapters: false } },
+      { ...config, board: { ...config.board, route: routeFromTemplate("highlands") } },
+    ]) {
+      dbFake.selectResults.push([{ status, config }]);
+      await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: edit })).rejects.toMatchObject({ code: "adminChaptersLocked" });
+    }
+    dbFake.selectResults.push([{ status, config: {} }]);
+    await expect(updateSeasonSettings({ seasonId: SEASON_ID, config })).rejects.toMatchObject({ code: "adminChaptersLocked" });
+    expect(dbFake.updates).toEqual([]);
+    expect(eventsInfra.logAdminAction).not.toHaveBeenCalled();
+  });
+
+  it("allows draft chapter setup and switching off offers later without relocating checkpoints", async () => {
+    const config = SeasonConfigSchema.parse({ iee: { enabled: true, milestones: true, routeChapters: true } });
+    dbFake.selectResults.push([{ status: "draft", config: {} }], [{ id: "board-1" }], generateBoardCells(config));
+    await updateSeasonSettings({ seasonId: SEASON_ID, config });
+    dbFake.selectResults.push([{ status: "active", config }], [{ id: "board-1" }]);
+    await updateSeasonSettings({ seasonId: SEASON_ID, config: { ...config, iee: { ...config.iee, milestones: false } } });
+    expect(updateValues(seasons)).toMatchObject([
+      { config: { iee: { routeChapters: true, milestones: true } } },
+      { config: { iee: { routeChapters: true, milestones: false } } },
+    ]);
+  });
   it("requires staff", async () => {
     session.isStaff.mockReturnValue(false);
     await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: {} })).rejects.toMatchObject({
@@ -656,6 +782,15 @@ describe("updateSeasonSettings", () => {
     dbFake.selectResults.push([{ status: "draft", config: before }], [{ id: "board-1" }], [{ cellType: "custom" }]);
     await updateSeasonSettings({ seasonId: SEASON_ID, config: { ...before, board: { ...before.board, route } } });
     expect(updateValues(seasons)[0]).toMatchObject({ config: { board: { route, size: 18 }, dice: { sides: 10 } } });
+    expect(dbFake.deletes).not.toContain(boardCells);
+    expect(dbFake.inserts.some((entry) => entry.table === boardCells)).toBe(false);
+  });
+
+  it.each([true, false])("preserves edited draft cells when switching bypasses to %s", async (bypasses) => {
+    const board = { size: 24, bypasses: !bypasses };
+    dbFake.selectResults.push([{ status: "draft", config: { board } }], [{ id: "board-1" }], [{ cellType: "custom" }]);
+    await updateSeasonSettings({ seasonId: SEASON_ID, config: { board: { ...board, bypasses } } });
+    expect(updateValues(seasons)[0]).toMatchObject({ config: { board: { size: 24, bypasses } } });
     expect(dbFake.deletes).not.toContain(boardCells);
     expect(dbFake.inserts.some((entry) => entry.table === boardCells)).toBe(false);
   });

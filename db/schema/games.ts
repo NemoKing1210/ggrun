@@ -64,5 +64,11 @@ export const gameRolls = pgTable(
   (t) => [index("game_rolls_sp_status_idx").on(t.seasonPlayerId, t.status)],
 );
 
+/** Explicitly shared advice, separate from pass notes, submissions and the public feed. */
+export const gameTips = pgTable("game_tips", {
+  gameRollId: uuid("game_roll_id").primaryKey().references(() => gameRolls.id, { onDelete: "cascade" }),
+  body: text("body").notNull(),
+});
+
 export type CatalogGame = typeof gamesCatalog.$inferSelect;
 export type GameRoll = typeof gameRolls.$inferSelect;

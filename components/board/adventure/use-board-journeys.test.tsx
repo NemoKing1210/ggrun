@@ -100,6 +100,30 @@ describe("confirmed board journeys", () => {
     expect(io.router.refresh).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshes the HQ roster once for other players' public moves without playing their turns", () => {
+    const { result } = mount({
+      playerId: "p", privateTurns: true,
+      players: [...players(1), { seasonPlayerId: "q", position: 2 }],
+    });
+    const other = { ...move("other", 2, 4), seasonPlayerId: "q", seq: 4 };
+    emit({ ...other, seasonId: "different" });
+    act(() => result.current.offerPrivate(other));
+    act(() => vi.advanceTimersByTime(250));
+    expect(io.router.refresh).not.toHaveBeenCalled();
+
+    emit(other);
+    const swap = { ...move("swap", 4, 6), seasonPlayerId: "q", outcome: "relocated" as const, seq: 5 };
+    emit(swap);
+    act(() => vi.advanceTimersByTime(250));
+    expect(io.router.refresh).toHaveBeenCalledTimes(1);
+    expect(result.current.pending).toBe(false);
+    expect(result.current.positions.has("q")).toBe(false);
+
+    emit(swap);
+    act(() => vi.advanceTimersByTime(250));
+    expect(io.router.refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("drops an interrupted chain and a manually corrected snapshot", () => {
     const { result, rerender } = mount();
     emit(move("first", 1, 2));

@@ -103,6 +103,18 @@ export async function resolveAction(
   const comment = optionalString(formData, "comment");
   const ratingRaw = optionalString(formData, "rating");
   const rating = ratingRaw !== undefined && ratingRaw !== "" ? Number(ratingRaw) : undefined;
+  const technical = formData.getAll("technical");
+  if (technical.length && (technical.length !== 1 || technical[0] !== "1" || outcome !== "rerolled")) {
+    return { error: errorText(t.core.errors, "formUnknown") };
+  }
+  const stop = formData.getAll("stopAt");
+  const bypass = formData.getAll("bypass");
+  if (bypass.length && (bypass.length !== 1 || typeof bypass[0] !== "string" || stop.length || outcome !== "passed")) {
+    return { error: errorText(t.core.errors, "gameBypassInvalid") };
+  }
+  if (stop.length > 1 || (stop.length === 1 && (typeof stop[0] !== "string" || !/^\d+$/.test(stop[0])))) {
+    return { error: errorText(t.core.errors, "gameStopInvalid") };
+  }
 
   let wheel: WheelOutcome | undefined;
   let journey: BoardJourney | undefined;
@@ -114,6 +126,9 @@ export async function resolveAction(
       reason: reason ?? comment,
       comment,
       rating,
+      ...(technical.length ? { technical: true } : {}),
+      ...(stop.length ? { stopAt: Number(stop[0]) } : {}),
+      ...(typeof bypass[0] === "string" ? { bypass: bypass[0] } : {}),
     });
     wheel = resolved.wheel;
     journey = resolved.journey;

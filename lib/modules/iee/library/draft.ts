@@ -48,7 +48,7 @@ import {
   type SourceValueDoc,
   type ValueSourceName,
 } from "@/lib/engine/iee/dsl";
-import { HANDOUT_TAG } from "@/lib/engine";
+import { HANDOUT_TAG, type TargetFilter } from "@/lib/engine";
 
 import { cleanScenario, scenarioOf } from "./scenario-draft";
 
@@ -205,6 +205,8 @@ export function withKind(doc: EntryDoc, kind: EntryKind): EntryDoc {
   if (doc.kind === kind) return doc;
   const { usage, duration, stacking, ...rest } = doc;
   if (kind === "item") {
+    // A penalty is always a cursed item, even when it started as an effect (D3).
+    if (doc.character === "penalty") return { ...rest, kind, usage: { activation: "cursed", charges: 1 } };
     return { ...rest, kind, usage: usage ?? { ...DEFAULT_USAGE, target: { ...DEFAULT_USAGE.target } } };
   }
   return {
@@ -656,6 +658,7 @@ export interface DraftPreview {
     activation: "active" | "passive" | "cursed";
     window: "anytime" | "before_roll" | "after_dice" | "on_open_roll";
     target: "self" | "other" | "any" | "none";
+    filter?: TargetFilter;
     /** Uses, or firings of a passive or cursed item; null for a passive one that stays while held. */
     charges: number | null;
   } | null;
@@ -813,6 +816,7 @@ export function analyzeDraft(doc: EntryDoc, ctx: DraftContext): DraftAnalysis {
               activation: usage.activation,
               window: usage.window ?? "anytime",
               target: usage.target?.who ?? "self",
+              filter: usage.target?.filter,
               charges: usage.charges ?? (usage.activation === "passive" ? null : 1),
             }
           : null,

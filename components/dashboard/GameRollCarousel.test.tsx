@@ -3,6 +3,10 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GameRollReveal, InlineGameCarousel } from "./GameRollCarousel";
+import { I18nProvider } from "@/lib/i18n/client";
+import { getDictionary } from "@/lib/i18n/dictionaries";
+
+const t = getDictionary("en");
 
 type Preview = { title: string; coverUrl: string | null; platform: string | null };
 
@@ -51,37 +55,37 @@ function renderCarousel(over: {
   onDecelerateEnd?: () => void;
 }) {
   return render(
-    <InlineGameCarousel
+    <I18nProvider t={t} locale="en"><InlineGameCarousel
       games={over.games ?? [game()]}
       phase={over.phase ?? "idle"}
       targetIndex={over.targetIndex ?? null}
       onDecelerateEnd={over.onDecelerateEnd}
-    />,
+    /></I18nProvider>,
   );
 }
 
 describe("InlineGameCarousel", () => {
   it("announces an empty catalog instead of an empty rail", () => {
     renderCarousel({ games: [] });
-    expect(screen.getByText(/Catalog empty/)).toBeTruthy();
+    expect(screen.getByText(t.core.dashboard.noPreview)).toBeTruthy();
   });
 
   it("maps the phase onto the header and footer readouts", () => {
     const { unmount } = renderCarousel({ phase: "spinning" });
     expect(screen.getByText("ROLLING")).toBeTruthy();
-    expect(screen.getByText("spinning fast…")).toBeTruthy();
+    expect(screen.getByText(t.core.dashboard.spinFast)).toBeTruthy();
     expect(screen.getByText("RND · SYSTEM")).toBeTruthy();
     unmount();
 
     renderCarousel({ phase: "idle" });
     expect(screen.getByText("READY")).toBeTruthy();
-    expect(screen.getByText("awaiting roll")).toBeTruthy();
+    expect(screen.getByText(t.core.dashboard.awaiting)).toBeTruthy();
     expect(screen.getByText("IDLE")).toBeTruthy();
   });
 
-  it("reports the pool size, tripling small catalogs", () => {
+  it("does not count the rail's repeated artwork as additional games", () => {
     renderCarousel({ games: [game(), game({ title: "Quake" }), game({ title: "Hexen" })] });
-    expect(screen.getByText("9 titles")).toBeTruthy();
+    expect(screen.getByText("3 titles")).toBeTruthy();
   });
 
   it("keeps large catalogs at their own size", () => {
@@ -123,13 +127,13 @@ describe("InlineGameCarousel", () => {
     expect(onDecelerateEnd).toHaveBeenCalledTimes(1);
   });
 
-  it("fires the reveal callback immediately under reduced motion", () => {
+  it.each(["decelerating", "revealed"] as const)("finishes %s immediately under reduced motion", (phase) => {
     media.reduced = true;
     const onDecelerateEnd = vi.fn();
     vi.useFakeTimers();
     renderCarousel({
       games: [game()],
-      phase: "revealed",
+      phase,
       targetIndex: 0,
       onDecelerateEnd,
     });
@@ -146,7 +150,7 @@ describe("GameRollReveal", () => {
     expect(screen.getByText("SELECTED")).toBeTruthy();
     expect(screen.getByText("Quake")).toBeTruthy();
     expect(screen.getByText("PC")).toBeTruthy();
-    expect(screen.getByText(/locked in run/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Quake" })).toBeTruthy();
   });
 
   it("falls back to a title swatch without a cover", () => {

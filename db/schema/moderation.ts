@@ -1,7 +1,7 @@
-import { index, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 import { completionRequestStatusEnum, rerollRequestStatusEnum } from "./enums";
-import { gameRolls, gamesCatalog } from "./games";
+import { gameRolls } from "./games";
 import { seasonPlayers } from "./players";
 import { users } from "./users";
 
@@ -17,6 +17,7 @@ export const rerollRequests = pgTable(
     gameRollId: uuid("game_roll_id")
       .notNull()
       .references(() => gameRolls.id, { onDelete: "cascade" }),
+    technical: boolean("technical").notNull().default(false),
     reason: text("reason").notNull(),
     status: rerollRequestStatusEnum("status").notNull().default("pending"),
     adminNote: text("admin_note"),
@@ -48,6 +49,7 @@ export const completionRequests = pgTable(
     outcome: text("outcome").notNull(), // passed | dropped
     reason: text("reason"),
     rating: integer("rating"),
+    bypass: text("bypass"),
     status: completionRequestStatusEnum("status").notNull().default("pending"),
     adminNote: text("admin_note"),
     requestedAt: timestamp("requested_at", { withTimezone: true })

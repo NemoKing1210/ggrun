@@ -35,6 +35,7 @@ vi.mock("@/components/realtime/realtime-provider", () => ({
 }));
 
 import { GlobalChat } from "./GlobalChat";
+import { openChatDraft } from "./draft";
 
 const t = getDictionary("en");
 const chatT = t.chat;
@@ -93,6 +94,111 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("chat drafts from HQ", () => {
+  const editor = () => screen.getByRole("textbox", { name: chatT.hint }) as HTMLTextAreaElement;
+  const suggest = (text: string) => act(() => openChatDraft(text));
+  const edit = (value: string) => fireEvent.change(editor(), { target: { value } });
+
+  it("opens a focused, editable draft without transmitting a message or typing indicator", async () => {
+    renderChat();
+    suggest("  Any tips for the tower?  ");
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    expect(editor().value).toBe("Any tips for the tower?");
+    expect(rt.socket.emit).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/chat?limit=30", { cache: "no-store" });
+    edit("Any spoiler-free tips for the tower?");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: msg({ userId: "me" }) }));
+    fireEvent.click(screen.getByRole("button", { name: chatT.send }));
+    await waitFor(() => expect(editor().value).toBe(""));
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ content: "Any spoiler-free tips for the tower?" });
+  });
+
+  it("ignores guests and whitespace, with nothing queued for another session", () => {
+    const guest = renderChat(false);
+    suggest("What a finish!");
+    expect(drawerIsOpen()).toBe(false);
+    guest.unmount();
+    renderChat();
+    suggest("  \n ");
+    expect(drawerIsOpen()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((screen.getByPlaceholderText(chatT.placeholder) as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("leaves existing text alone until explicitly added and lets the runner dismiss a suggestion", async () => {
+    renderChat();
+    openDrawer();
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    edit("Unsent text");
+    rt.socket.emit.mockClear();
+    fireEvent.keyDown(editor(), { key: "Escape" });
+    suggest("New idea");
+    expect(editor().value).toBe("Unsent text");
+    fireEvent.click(screen.getByRole("button", { name: chatT.dismiss }));
+    expect(screen.queryByText("New idea")).toBeNull();
+    expect(editor().value).toBe("Unsent text");
+    editor().blur();
+    suggest("Useful tip");
+    expect(document.activeElement).toBe(editor());
+    fireEvent.click(screen.getByRole("button", { name: chatT.insert }));
+    expect(editor().value).toBe("Unsent text\nUseful tip");
+    expect(document.activeElement).toBe(editor());
+    expect(rt.socket.emit).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the UTF-16 limit without splitting an emoji or clipping user input to append a suggestion", async () => {
+    renderChat();
+    const prefix = "A".repeat(999);
+    suggest(prefix + "🏁");
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    expect(fireEvent.touchMove(editor())).toBe(true);
+    expect(editor().value).toBe(prefix);
+    expect(screen.getByText(chatT.shortened)).toBeTruthy();
+    suggest("B");
+    expect(screen.getByText(chatT.noRoom)).toBeTruthy();
+    const insert = screen.getByRole("button", { name: chatT.insert }) as HTMLButtonElement;
+    expect(insert.disabled).toBe(true);
+    edit(prefix.slice(1));
+    expect(insert.disabled).toBe(false);
+    fireEvent.click(insert);
+    expect(editor().value).toBe(prefix.slice(1) + "\nB");
+    expect(screen.queryByText(chatT.shortened)).toBeNull();
+    expect(screen.queryByText(chatT.noRoom)).toBeNull();
+  });
+
+  it("does not erase a later edit or an incoming suggestion when a previous send completes", async () => {
+    renderChat();
+    suggest("First message");
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    let resolve!: (response: JsonResponse) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<JsonResponse>((done) => { resolve = done; }));
+    fireEvent.click(screen.getByRole("button", { name: chatT.send }));
+    edit("New draft");
+    suggest("Second idea");
+    expect((screen.getByRole("button", { name: chatT.insert }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => resolve(jsonResponse({ message: msg({ userId: "me", content: "First message" }) })));
+    expect(editor().value).toBe("New draft");
+    fireEvent.click(screen.getByRole("button", { name: chatT.insert }));
+    expect(editor().value).toBe("New draft\nSecond idea");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not save a suggestion between account sessions", async () => {
+    const first = renderChat();
+    suggest("Do not share this");
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    first.unmount();
+    suggest("No mounted drawer");
+    renderChat();
+    openDrawer();
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    expect(editor().value).toBe("");
+    expect(screen.queryByText(chatT.suggestion)).toBeNull();
+  });
 });
 
 describe("GlobalChat", () => {

@@ -107,6 +107,7 @@ function completionRequest(overrides: Partial<CompletionRequest> = {}): Completi
     gameRollId: "roll-1",
     outcome: "passed",
     reason: "finished the ending",
+    bypass: null,
     rating: 8,
     status: "pending",
     adminNote: null,
@@ -248,6 +249,7 @@ describe("approveCompletionRequest", () => {
       expect.objectContaining({
         sp,
         roll,
+        completionRequestId: req.id,
         outcome: "dropped",
         notes: "quit early",
         rating: 3,
@@ -255,6 +257,49 @@ describe("approveCompletionRequest", () => {
         extraEvents: [{ eventType: "completion_approved", payload: { requestId: "req-1", outcome: "dropped" } }],
       }),
     );
+  });
+
+  it("uses the saved bypass on approval, without publishing the choice in the verdict", async () => {
+    session.getCurrentUser.mockResolvedValue(ACTOR);
+    catalogRepo.getCompletionRequestById.mockResolvedValue(completionRequest({ bypass: "4:5" }));
+    seasons.getSeasonById.mockResolvedValue({ ...season(), config: { board: { bypasses: true } } });
+    dbFake.selectResults.push([gameRoll()], [seasonPlayer()], []);
+    await approveCompletionRequest("req-1");
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({
+      outcome: "passed", bypass: "4:5",
+      extraEvents: [{ eventType: "completion_approved", payload: { requestId: "req-1", outcome: "passed" } }],
+    }));
+  });
+
+  it("applies the player's exact saved stop and source challenge on the judge's approval", async () => {
+    session.getCurrentUser.mockResolvedValue(ACTOR);
+    catalogRepo.getCompletionRequestById.mockResolvedValue(completionRequest());
+    seasons.getSeasonById.mockResolvedValue({ ...season(), config: { iee: { enabled: true, tacticalStops: true } } });
+    const stop = { playerEventId: "grant-at-submission", target: 5 };
+    dbFake.selectResults.push([gameRoll()], [seasonPlayer()], [stop], []);
+
+    await approveCompletionRequest("req-1");
+
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({
+      sp: expect.objectContaining({ id: "sp-1" }),
+      stop,
+      outcome: "passed",
+      feedExtra: { approvedBy: ACTOR.id },
+      extraEvents: [{ eventType: "completion_approved", payload: { requestId: "req-1", outcome: "passed" } }],
+    }));
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it("still approves a regular pass with no plan in a season that offers stops", async () => {
+    session.getCurrentUser.mockResolvedValue(ACTOR);
+    catalogRepo.getCompletionRequestById.mockResolvedValue(completionRequest());
+    seasons.getSeasonById.mockResolvedValue({ ...season(), config: { iee: { enabled: true, tacticalStops: true } } });
+    dbFake.selectResults.push([gameRoll()], [seasonPlayer()], [], []);
+
+    await approveCompletionRequest("req-1");
+
+    expect(turn.applyResolvedTurn).toHaveBeenCalledOnce();
+    expect(turn.applyResolvedTurn.mock.calls[0]![0]).not.toHaveProperty("stop");
   });
 
   it("marks the request approved inside the turn's own transaction", async () => {
@@ -380,10 +425,12 @@ describe("rejectCompletionRequest", () => {
     session.getCurrentUser.mockResolvedValue(ACTOR);
     catalogRepo.getCompletionRequestById.mockResolvedValue(completionRequest());
     dbFake.selectResults.push([seasonPlayer()], [gameRoll()], []);
-    seasons.getSeasonById.mockResolvedValue(season());
+    seasons.getSeasonById.mockResolvedValue({ ...season(), config: { iee: { enabled: true, tacticalStops: true } } });
 
     await rejectCompletionRequest("req-1", "  not enough evidence  ");
 
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(dbFake.inserts.map(({ table }) => table)).toEqual([eventLog]);
     expect(dbFake.updates).toContainEqual(
       expect.objectContaining({
         table: completionRequests,

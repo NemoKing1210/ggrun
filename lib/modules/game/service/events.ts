@@ -1,18 +1,18 @@
 /**
- * The events lifecycle: assigned on a cell, proved by the player, judged by
- * staff, rewarded on approval.
+ * The events lifecycle: assigned on a cell or the first draw, proved by the
+ * player, judged by staff, rewarded on approval.
  *
  * Events are the one part of IEE that is content rather than code, so this
  * reuses the moderation *pattern* the reroll and completion queues already
  * established rather than their tables — `completion_requests` is bound to
  * `game_rolls` by a non-null foreign key.
  */
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
 import { ledgerEntries, seasonPlayers, type PlayerEventRow, type SeasonPlayer } from "@/db/schema";
 import { getCurrentUser, isStaff } from "@/lib/infrastructure/auth/session";
-import { logAdminAction, logEvent, type EventType } from "@/lib/infrastructure/events";
+import { logAdminAction, logEvent } from "@/lib/infrastructure/events";
 import { log } from "@/lib/infrastructure/logger";
 import { getSeasonById } from "@/lib/modules/season/repository/seasons";
 import {
@@ -22,9 +22,12 @@ import {
   getPlayerEvent,
   getSeasonRollSeq,
   resolveEvent,
+  returnEventForRevision,
   submitEventProof,
 } from "@/lib/modules/iee/repository";
 import { parseEventReward, pickEventKey, type EventReward } from "@/lib/engine";
+import { challengeStatus, revisionDeadline, REVISION_NOTE_MAX, REVISION_NOTE_MIN } from "@/lib/engine/iee/challenge-review";
+import { notifyUser } from "@/lib/modules/notifications/service";
 
 import { grant, type DecisionNote, type GrantState } from "@/lib/modules/iee/executor";
 import { executionContext } from "@/lib/modules/iee/executor/context";
@@ -36,39 +39,42 @@ import type { FeedEntry } from "./iee";
 
 type Tx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/**
- * Hands out one challenge when a player lands on an `event` cell.
- *
- * Silent when the pool is empty or the player already has everything in it —
- * an event cell then behaves like a plain one, which is better than failing
- * the turn over missing content.
- */
-export async function assignEventFromCell(
+interface EventDraw {
+  seasonId: string;
+  seasonPlayerId: string;
+  pool: readonly string[];
+  rng: () => number;
+}
+
+export function assignEventFromCell(tx: Tx, params: EventDraw & { moveId: string }): Promise<FeedEntry[]> {
+  return drawEvent(tx, params, { source: "cell_event", sourceMoveId: params.moveId });
+}
+
+export function assignFirstRollEvent(tx: Tx, params: EventDraw): Promise<FeedEntry[]> {
+  return drawEvent(tx, params, { source: "first_roll", sourceMoveId: null });
+}
+
+/** Both sources draw from the same pool, once per template and participant. */
+async function drawEvent(
   tx: Tx,
-  params: {
-    seasonId: string;
-    seasonPlayerId: string;
-    pool: readonly string[];
-    moveId: string;
-    rng: () => number;
-  },
+  params: EventDraw,
+  origin: { source: "cell_event"; sourceMoveId: string } | { source: "first_roll"; sourceMoveId: null },
 ): Promise<FeedEntry[]> {
   if (params.pool.length === 0) return [];
 
-  const assigned = await getAssignedEventKeys(params.seasonPlayerId);
-  const key = pickEventKey(params.pool, assigned, params.rng);
+  const assigned = await getAssignedEventKeys(params.seasonPlayerId, tx);
+  const templates = await getEventTemplatesByKeys(params.pool, tx);
+  // Keep the season's ordering. A retired template cannot consume a draw.
+  const active = new Map(templates.map((template) => [template.key, template]));
+  const key = pickEventKey(params.pool.filter((k) => active.has(k)), assigned, params.rng);
   if (!key) return [];
-
-  const [template] = await getEventTemplatesByKeys([key]);
-  if (!template) return [];
 
   const row = await assignEvent(
     {
       seasonId: params.seasonId,
       seasonPlayerId: params.seasonPlayerId,
-      template,
-      source: "cell_event",
-      sourceMoveId: params.moveId,
+      template: active.get(key)!,
+      ...origin,
     },
     tx,
   );
@@ -87,6 +93,7 @@ export async function assignEventFromCell(
 export async function submitEventProofUseCase(params: {
   playerEventId: string;
   proof: string | null;
+  submittedAt?: string;
 }): Promise<PlayerEventRow> {
   const actor = await getCurrentUser();
   if (!actor) throw new GameLoopError("gameLoginRequired");
@@ -98,20 +105,37 @@ export async function submitEventProofUseCase(params: {
   if (!sp) throw new GameLoopError("gameParticipantNotFound");
   if (sp.playerId !== actor.id) throw new GameLoopError("gameNotAllowed");
 
+  const status = challengeStatus(row, new Date());
+  if (status !== "assigned" && status !== "revision") throw new GameLoopError("ieeEventNotOpen");
+  if (row.submittedAt?.toISOString() !== params.submittedAt) throw new GameLoopError("ieeProofChanged");
   const proof = params.proof?.trim() || null;
-  if (row.requiresProof && (!proof || proof.length < 5)) {
+  if ((row.requiresProof || status === "revision") && (!proof || proof.length < 5)) {
     throw new GameLoopError("ieeProofRequired");
   }
+  if (status === "revision") {
+    if (proof === row.proof?.trim()) throw new GameLoopError("ieeProofUnchanged");
+    const season = await getSeasonById(row.seasonId);
+    if (!season || season.status !== "active" || !parseSeasonConfig(season.config).iee.enabled) {
+      throw new GameLoopError("ieeRevisionUnavailable");
+    }
+  }
 
-  const updated = await submitEventProof(row.id, proof);
-  if (!updated) throw new GameLoopError("ieeEventNotOpen");
-
-  await logEvent({
-    seasonId: row.seasonId,
-    seasonPlayerId: row.seasonPlayerId,
-    eventType: "event_submitted",
-    payload: { eventKey: row.eventKey, title: row.title },
+  const afterCommit: Array<() => Promise<void>> = [];
+  const updated = await db.transaction(async (tx) => {
+    const submitted = await submitEventProof(row.id, proof, row.submittedAt, tx);
+    if (!submitted) throw new GameLoopError("ieeEventNotOpen");
+    // Keep requests and corrections private. The public feed already has the initial submission.
+    if (status === "assigned") {
+      await logEvent({
+        seasonId: row.seasonId,
+        seasonPlayerId: row.seasonPlayerId,
+        eventType: "event_submitted",
+        payload: { eventKey: row.eventKey, title: row.title },
+      }, { tx, afterCommit });
+    }
+    return submitted;
   });
+  for (const announce of afterCommit) await announce();
   log.info("iee.event.submitted", { actorId: actor.id, playerEventId: row.id });
   return updated;
 }
@@ -128,7 +152,8 @@ async function getSeasonPlayerRow(id: string): Promise<SeasonPlayer | null> {
  */
 export async function resolveEventUseCase(params: {
   playerEventId: string;
-  outcome: "approved" | "rejected";
+  outcome: "approved" | "rejected" | "revision";
+  submittedAt: string;
   adminNote?: string | null;
 }): Promise<void> {
   const actor = await getCurrentUser();
@@ -143,6 +168,36 @@ export async function resolveEventUseCase(params: {
   if (!season) throw new GameLoopError("gameSeasonNotFound");
 
   const config = parseSeasonConfig(season.config);
+  const { submittedAt } = row;
+  if (row.status !== "submitted" || !submittedAt) throw new GameLoopError("ieeEventNotOpen");
+  if (submittedAt.toISOString() !== params.submittedAt) throw new GameLoopError("ieeProofChanged");
+  const note = params.adminNote?.trim() || null;
+  const afterCommit: Array<() => Promise<void>> = [];
+  const { outcome } = params;
+  if (outcome === "revision") {
+    if (!note || note.length < REVISION_NOTE_MIN || note.length > REVISION_NOTE_MAX) {
+      throw new GameLoopError("ieeRevisionNoteRequired");
+    }
+    if (season.status !== "active" || !config.iee.enabled) throw new GameLoopError("ieeRevisionUnavailable");
+    const dueAt = revisionDeadline(row.dueAt, new Date());
+    await db.transaction(async (tx) => {
+      const returned = await returnEventForRevision(row.id, submittedAt, note, dueAt, tx);
+      if (!returned) throw new GameLoopError("ieeEventNotOpen");
+      await logAdminAction({
+        actorId: actor.id,
+        actionType: "iee_event_revision",
+        targetType: "player_event",
+        targetId: row.id,
+        payload: { eventKey: row.eventKey, submittedAt: submittedAt.toISOString(), dueAt: dueAt?.toISOString() ?? null },
+      }, { tx, afterCommit });
+    });
+    for (const announce of afterCommit) await announce();
+    await notifyUser(sp.playerId, "challenge_revision", {
+      seasonId: season.id, seasonPlayerId: sp.id, seasonTitle: season.title,
+      requestId: `${row.id}:${submittedAt.toISOString()}`, params: { challenge: row.title },
+    }).catch((err) => log.error("notifications.challenge_revision.failed", { playerEventId: row.id, err }));
+    return;
+  }
 
   const reward: EventReward =
     params.outcome === "approved" ? parseEventReward(row.reward) : {};
@@ -153,9 +208,10 @@ export async function resolveEventUseCase(params: {
   await db.transaction(async (tx) => {
     const updated = await resolveEvent(
       row.id,
-      params.outcome,
+      outcome,
       actor.id,
-      params.adminNote?.trim() || null,
+      note,
+      submittedAt,
       tx,
     );
     if (!updated) throw new GameLoopError("ieeEventNotOpen");
@@ -170,7 +226,7 @@ export async function resolveEventUseCase(params: {
       });
       await tx
         .update(seasonPlayers)
-        .set({ balancePoints: sp.balancePoints + reward.points })
+        .set({ balancePoints: sql`${seasonPlayers.balancePoints} + ${reward.points}` })
         .where(eq(seasonPlayers.id, sp.id));
     }
 
@@ -195,24 +251,23 @@ export async function resolveEventUseCase(params: {
         noteRewardGrant(row.id, { effectKey: reward.effectKey }, granted.state);
       }
     }
+    await logEvent({
+      seasonId: row.seasonId,
+      seasonPlayerId: row.seasonPlayerId,
+      eventType: outcome === "approved" ? "event_approved" : "event_rejected",
+      payload: { eventKey: row.eventKey, title: row.title, reward },
+    }, { tx, afterCommit });
+    await logAdminAction({
+      actorId: actor.id,
+      actionType: `iee_event_${outcome}`,
+      targetType: "player_event",
+      targetId: row.id,
+      payload: { eventKey: row.eventKey, reward },
+    }, { tx, afterCommit });
   });
 
+  for (const announce of afterCommit) await announce();
   await announceDecisions(decisions);
-  await logEvent({
-    seasonId: row.seasonId,
-    seasonPlayerId: row.seasonPlayerId,
-    eventType: (params.outcome === "approved"
-      ? "event_approved"
-      : "event_rejected") as EventType,
-    payload: { eventKey: row.eventKey, title: row.title, reward },
-  });
-  await logAdminAction({
-    actorId: actor.id,
-    actionType: `iee_event_${params.outcome}`,
-    targetType: "player_event",
-    targetId: row.id,
-    payload: { eventKey: row.eventKey, reward },
-  });
   log.info("iee.event.resolved", {
     actorId: actor.id,
     playerEventId: row.id,

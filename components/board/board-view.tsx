@@ -11,6 +11,7 @@ import {
   CheckCircleIcon,
   ClockIcon,
   MapIcon,
+  PhotoIcon,
   PuzzlePieceIcon,
   QueueListIcon,
   SignalIcon,
@@ -22,7 +23,16 @@ import {
 
 import type { BoardCell, GameRoll, SeasonPlayer } from "@/db/schema";
 
+import { PeerInventoryButton } from "@/components/dashboard/PeerInventoryButton";
 import { AdventureMap, type AdventureMapProps } from "./adventure/AdventureMap";
+import { RouteField } from "./field/RouteField";
+import type { RouteMilestones } from "./field/Milestones";
+import { Lighthouse } from "./Lighthouse";
+import { ExpeditionPanel } from "./ExpeditionPanel";
+import type { ExpeditionSite } from "@/lib/modules/game/service/expedition";
+import type { LighthouseProgress } from "@/lib/modules/season/service/lighthouse";
+import { useFieldGoal } from "./field/use-field-goal";
+import type { PassRules } from "./field/plan";
 import { useBoardJourneys } from "./adventure/use-board-journeys";
 import { withCurrentGames } from "./adventure/current-games";
 import { CELL_THEME } from "./cell-theme";
@@ -52,6 +62,7 @@ export type BoardPlayer = {
   streakPass: number;
   streakDrop: number;
   rerollsUsed: number;
+  canInspectInventory?: boolean;
   /** Active statuses, for the roster badges. Empty for a clean player. */
   effects: EffectBadge[];
 };
@@ -81,7 +92,7 @@ export type BoardStats = {
   rerolls: number;
 };
 
-type ViewMode = "adventure" | "grid" | "linear";
+type ViewMode = "adventure" | "scenery" | "grid" | "linear";
 const VIEW_STORAGE_KEY = "ggrun.board.viewMode";
 
 function formatDuration(ms: number, units: Record<"d" | "h" | "m" | "s", string>) {
@@ -389,6 +400,10 @@ export function BoardView({
   initialPosition,
   rulesHref,
   cellSettings,
+  rules,
+  milestones,
+  lighthouse,
+  sites,
   objects = [],
 }: {
   cells: BoardCell[];
@@ -401,6 +416,10 @@ export function BoardView({
   initialPosition?: number;
   rulesHref?: string;
   cellSettings?: CellGuideSettings;
+  rules?: PassRules;
+  milestones?: RouteMilestones;
+  lighthouse?: LighthouseProgress;
+  sites?: ExpeditionSite[];
   rolls: BoardRoll[];
   stats: BoardStats;
   seasonStartedAt: string | null;
@@ -409,8 +428,10 @@ export function BoardView({
 }) {
   const { t, locale } = useI18n();
   const [mode, setMode] = useState<ViewMode>("adventure");
+  const { goal, setGoal } = useFieldGoal(seasonId, focusPlayerId);
+  const usesRoute = mode === "adventure" || mode === "scenery";
   const [selectedPos, setSelectedPos] = useState<number | null>(null);
-  const { journey, positions, complete } = useBoardJourneys({ seasonId, players, enabled: mode === "adventure" });
+  const { journey, positions, complete } = useBoardJourneys({ seasonId, players, enabled: usesRoute });
   const rosterWithGames = useMemo(() => withCurrentGames(players, rolls), [players, rolls]);
   const adventurePlayers = useMemo(() => rosterWithGames.map((p) => ({
     ...p, position: positions.get(p.seasonPlayerId) ?? p.position,
@@ -439,7 +460,7 @@ export function BoardView({
   // get a fixed-portal clone gliding from the previous rect to the new one.
   // Runs in a layout effect so destination ghosts apply before paint.
   useIsomorphicLayoutEffect(() => {
-    if (mode === "adventure") {
+    if (usesRoute) {
       prevPosRef.current = null;
       lastRectsRef.current.clear();
       return;
@@ -473,13 +494,13 @@ export function BoardView({
       if (movers.length > 0) setFlights(movers);
     }
     lastRectsRef.current = fresh;
-  }, [players, mode]);
+  }, [players, mode, usesRoute]);
 
   useEffect(() => {
     if (initialPosition !== undefined) return;
     try {
       const saved = window.localStorage.getItem(VIEW_STORAGE_KEY);
-      if (saved === "grid" || saved === "linear" || saved === "adventure") setMode(saved);
+      if (saved === "grid" || saved === "linear" || saved === "scenery" || saved === "adventure") setMode(saved);
     } catch { /* Storage is optional in private browsing. */ }
   }, [initialPosition]);
 
@@ -538,11 +559,13 @@ export function BoardView({
     <MotionConfig reducedMotion="user">
       <BoardTimes>
       <div className="flex flex-col gap-6">
+        <Lighthouse progress={lighthouse} participant={!!focusPlayerId} />
+        {sites?.length ? <ExpeditionPanel sites={sites} /> : null}
         {/* Toolbar */}
         <div id="adventure-map" className="flex scroll-mt-20 flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1 border border-[#3d3d34] bg-raised p-1 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
             {([
-              ["adventure", MapIcon], ["grid", Squares2X2Icon], ["linear", QueueListIcon],
+              ["adventure", MapIcon], ["scenery", PhotoIcon], ["grid", Squares2X2Icon], ["linear", QueueListIcon],
             ] as const).map(([value, Icon]) => (
               <button
                 key={value}
@@ -561,12 +584,21 @@ export function BoardView({
               className="hidden size-1 bg-amber sm:inline-block [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]"
               aria-hidden
             />
-            {mode === "adventure" ? t.board.view.adventureHint : t.board.view.hint}
+            {mode === "adventure" ? t.board.view.mapHint : mode === "scenery" ? t.board.view.adventureHint : t.board.view.hint}
           </span>
         </div>
 
         {/* Board */}
         {mode === "adventure" ? (
+          <RouteField
+            key={seasonId}
+            cells={cells} players={adventurePlayers} loop={loop} theme={theme} route={route} rulesHref={rulesHref}
+            objects={objects} focusPlayerId={focusPlayerId} initialPosition={initialPosition}
+            journey={journey} onJourneyComplete={complete} onSelectCell={selectCell}
+            settings={cellSettings} rules={rules} goal={goal} setGoal={setGoal} milestones={milestones}
+            sites={sites}
+          />
+        ) : mode === "scenery" ? (
           <AdventureMap
             cells={cells}
             players={adventurePlayers}
@@ -907,13 +939,14 @@ export function BoardView({
                             <EffectBadges badges={p.effects} locale={locale} className="mt-1" />
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 sm:block">
+                        <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-start">
                           <span className="font-mono text-[10px] uppercase tracking-widest text-dim sm:hidden">
                             {t.board.roster.colStatus}
                           </span>
                           <span className="inline-flex border border-dim/30 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-widest text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
                             {statusLabel}
                           </span>
+                          {p.canInspectInventory && <PeerInventoryButton player={p} compact />}
                         </div>
                         <div className="flex items-center gap-2 sm:justify-center">
                           <span className="font-mono text-[10px] uppercase tracking-widest text-dim sm:hidden">
@@ -1031,7 +1064,8 @@ export function BoardView({
 
         <CellDetailsDialog
           cells={cells} position={selectedPos} settings={cellSettings} objects={objects}
-          players={mode === "adventure" ? adventurePlayers : rosterWithGames}
+          players={usesRoute ? adventurePlayers : rosterWithGames}
+          goal={goal} onGoal={mode === "adventure" ? setGoal : undefined}
           onChange={setSelectedPos} onClose={closeCell}
         />
       </div>

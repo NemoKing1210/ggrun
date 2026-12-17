@@ -5,15 +5,14 @@ import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
-import type { EntryDoc } from "@/lib/engine/iee/dsl";
+import { isReactionUsage, UsageSchema, type EntryDoc } from "@/lib/engine/iee/dsl";
 import { useI18n } from "@/lib/i18n/client";
 
 import { issueText } from "../issue-text";
 import { Block, GroupLabel } from "../parts";
 import { fieldError, issuesWhere, useEditor } from "./editor-context";
 
-/** Windows this build carries (spec §6.7); the after-dice window arrives with wave B. */
-const WINDOWS = ["anytime", "before_roll", "on_open_roll"] as const;
+const WINDOWS = UsageSchema.shape.window.unwrap().options;
 const TARGETS = ["self", "other", "any", "none"] as const;
 const ACTIVATIONS = ["active", "passive", "cursed"] as const;
 const FILTERS = ["ahead", "behind", "nearest_ahead", "nearest_behind", "leader"] as const;
@@ -56,8 +55,12 @@ export function UsageBlock() {
   const set = (patch: Partial<Usage>) => update((d) => ({ ...d, usage: { ...usage, ...patch } }));
   const activation = usage.activation;
   const active = activation === "active";
+  const reaction = isReactionUsage(doc);
+  const selfOnly = reaction || usage.pick !== undefined;
   const who = usage.target?.who ?? "self";
   const aimed = who === "other" || who === "any";
+  // Keep incompatible settings visible until the author repairs an older draft.
+  const hasCustomTarget = who !== "self" || usage.target?.filter !== undefined;
 
   // A cursed item is a penalty, and a penalty item is cursed (D3): the character follows.
   const setActivation = (next: Activation) =>
@@ -82,11 +85,15 @@ export function UsageBlock() {
         </div>
 
         {active && (
-          <Field label={u.window} error={err("window")}>
+          <Field label={u.window} error={err("window")} hint={reaction ? t.iee.panel.reactionMeta : undefined}>
             <Select
               value={usage.window ?? "anytime"}
               disabled={readOnly}
-              onChange={(e) => set({ window: e.target.value as Usage["window"] })}
+              onChange={(e) => {
+                const window = e.target.value as Usage["window"];
+                // A reaction only affects the holder's own throw (§6.15).
+                set(window === "after_dice" ? { window, target: { who: "self" }, pick: undefined } : { window });
+              }}
             >
               {WINDOWS.map((w) => (
                 <option key={w} value={w}>
@@ -97,7 +104,7 @@ export function UsageBlock() {
           </Field>
         )}
 
-        {active && (
+        {active && (!selfOnly || hasCustomTarget) && (
           <div>
             <GroupLabel hint={u.targetHints[who]}>{u.target}</GroupLabel>
             <div className="flex flex-wrap gap-1.5">
@@ -105,7 +112,7 @@ export function UsageBlock() {
                 <Chip
                   key={w}
                   active={who === w}
-                  disabled={readOnly}
+                  disabled={readOnly || (selfOnly && w !== "self")}
                   onClick={() =>
                     // A filter belongs to an item aimed at a player.
                     set({ target: w === "other" || w === "any" ? { ...usage.target, who: w } : { who: w } })
@@ -118,7 +125,7 @@ export function UsageBlock() {
           </div>
         )}
 
-        {active && aimed && (
+        {active && !selfOnly && aimed && (
           <Field label={u.filter} hint={u.filterHint} error={err("target.filter")}>
             <Select
               value={usage.target?.filter ?? ""}
@@ -138,7 +145,7 @@ export function UsageBlock() {
           </Field>
         )}
 
-        {active && (
+        {active && (!reaction || usage.pick !== undefined) && (
           <div className="md:col-span-2">
             <GroupLabel hint={u.pickHint}>{u.pick}</GroupLabel>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label={u.pick}>
@@ -146,7 +153,7 @@ export function UsageBlock() {
                 <Chip
                   key={p}
                   active={(usage.pick ?? "none") === p}
-                  disabled={readOnly}
+                  disabled={readOnly || (reaction && p !== "none")}
                   // A pick shapes the user's own next game: the item is used on them (§6.16).
                   onClick={() => set(p === "none" ? { pick: undefined } : { pick: p, target: { who: "self" } })}
                 >

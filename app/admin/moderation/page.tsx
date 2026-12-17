@@ -19,6 +19,8 @@ import { DecisionPanel, type DecisionCard, type DecisionItem } from "@/component
 import { ReactionPanel, type ReactionWindowCard } from "@/components/dashboard/ReactionPanel";
 import { libraryKeys } from "@/lib/modules/iee/catalog";
 import { EventModerationList, type EventSubmission } from "@/components/admin/EventModerationList";
+import { parseSeasonConfig } from "@/lib/modules/game/service/helpers";
+import { tacticalStopsEnabled } from "@/lib/engine/board/tactical-stops";
  import { approveRerollAction, rejectRerollAction, approveCompletionAction, rejectCompletionAction, approveAllRerollsAction, rejectAllRerollsAction, approveAllCompletionsAction, rejectAllCompletionsAction } from "@/lib/modules/moderation/actions/moderation";
  import { approveAllEventsAction, rejectAllEventsAction } from "@/lib/modules/iee/actions/events";
  import { ModerationBulkBar } from "@/components/admin/ModerationBulkBar";
@@ -216,17 +218,25 @@ export default async function AdminRerollsPage({
   const keys = await libraryKeys();
   const itemNames = Object.fromEntries(Object.entries(keys.items).map(([key, name]) => [key, name[locale]]));
   const effectNames = Object.fromEntries(Object.entries(keys.effects).map(([key, name]) => [key, name[locale]]));
-  const eventSubmissions: EventSubmission[] = pendingEvents.map((row) => ({
-    id: row.id,
-    title: row.title,
-    descriptionMd: row.descriptionMd,
-    proof: row.proof,
-    requiresProof: row.requiresProof,
-    submittedAt: row.submittedAt ? row.submittedAt.toISOString() : null,
-    username: row.username,
-    reward: (row.reward ?? {}) as EventSubmission["reward"],
-  }));
+  const eventSubmissions: EventSubmission[] = pendingEvents.map((row) => {
+    const config = parseSeasonConfig(row.config);
+    return {
+      id: row.id,
+      title: row.title,
+      descriptionMd: row.descriptionMd,
+      proof: row.proof,
+      adminNote: row.adminNote,
+      requiresProof: row.requiresProof,
+      submittedAt: row.submittedAt?.toISOString() ?? null,
+      username: row.username,
+      reward: (row.reward ?? {}) as EventSubmission["reward"],
+      earnsStop: tacticalStopsEnabled(config),
+      canRevise: row.seasonStatus === "active" && config.iee.enabled,
+    };
+  });
   const dateFmt = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" });
+  const regularRerollIds = pending.filter((req) => !req.technical).map((req) => req.id);
+  const technical = t.core.dashboard.technical;
   const bulkLabels = {
     barLabel: t.admin.moderation.bulkBarLabel,
     approveAll: t.admin.moderation.bulkApproveAll,
@@ -311,7 +321,7 @@ export default async function AdminRerollsPage({
       ) : activeTab === "events" ? (
         <div className="flex flex-col gap-4">
           <ModerationBulkBar
-            ids={pendingEvents.map((row) => row.id)}
+            ids={eventSubmissions.map((row) => `${row.id}@${row.submittedAt ?? ""}`)}
             approveAction={approveAllEventsAction}
             rejectAction={rejectAllEventsAction}
             labels={bulkLabels}
@@ -327,8 +337,11 @@ export default async function AdminRerollsPage({
           <EmptyState icon={InboxIcon} title={t.admin.moderation.allClear} hint={t.admin.moderation.empty} />
         ) : (
           <div className="flex flex-col gap-4">
+            {regularRerollIds.length !== pending.length && (
+              <p className="border-l-2 border-amber pl-3 text-sm text-zinc-300">{technical.bulkHint}</p>
+            )}
             <ModerationBulkBar
-              ids={pending.map((req) => req.id)}
+              ids={regularRerollIds}
               approveAction={approveAllRerollsAction}
               rejectAction={rejectAllRerollsAction}
               labels={bulkLabels}
@@ -351,6 +364,7 @@ export default async function AdminRerollsPage({
                 badges={
                   <>
                     {req.seasonTitle ? <Badge variant="dim" size="sm">{req.seasonTitle}</Badge> : null}
+                    {req.technical && <Badge variant="sky" size="sm">{technical.label}</Badge>}
                     <PendingChip color="amber" label={t.admin.moderation.pending} />
                   </>
                 }
@@ -363,7 +377,7 @@ export default async function AdminRerollsPage({
                     submitLabel={t.admin.moderation.approve}
                     submitClassName="hud-btn hud-btn-primary inline-flex items-center gap-1.5 !px-3 !py-1.5 text-xs"
                     className="inline-flex items-center"
-                    confirmMessage={format(t.admin.moderation.approveConfirm, { player: req.displayName ?? req.username })}
+                    confirmMessage={format(req.technical ? technical.approveConfirm : t.admin.moderation.approveConfirm, { player: req.displayName ?? req.username })}
                     confirmDanger={false}
                   >
                     <input type="hidden" name="requestId" value={req.id} />

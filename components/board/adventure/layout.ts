@@ -18,6 +18,8 @@ export interface AdventurePlayer {
   balancePoints?: number;
   streakPass?: number;
   streakDrop?: number;
+  /** The server checks participation again when the viewer opens the bag. */
+  canInspectInventory?: boolean;
   currentGame?: {
     title: string | null;
     genres: readonly string[];

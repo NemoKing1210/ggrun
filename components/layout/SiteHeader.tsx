@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bars3Icon, Cog6ToothIcon, MagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { Bars3Icon, Cog6ToothIcon, MagnifyingGlassIcon, ShieldCheckIcon, XMarkIcon } from "@heroicons/react/24/outline";
 
 import { logoutAction } from "@/lib/modules/auth/actions/logout";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
@@ -56,7 +56,7 @@ export function SiteHeader({
     <header className="sticky top-0 z-40 border-b border-[#3d3d34] bg-[#151514]/95 backdrop-blur-sm">
       <nav className="mx-auto max-w-6xl px-4">
         {/* Row 1: logo, language, account, burger */}
-        <div className="flex h-14 items-center gap-3">
+        <div className="flex h-14 items-center gap-1 sm:gap-3">
           <Link
             href="/"
             onClick={guard()}
@@ -66,7 +66,7 @@ export function SiteHeader({
           </Link>
 
           {/* Desktop navigation */}
-          <span className="ml-4 hidden items-center gap-x-5 md:flex">
+          <span className="ml-4 hidden items-center gap-x-4 min-[1120px]:flex">
             {navLinks.map((l) => (
               <Link
                 key={l.href}
@@ -82,7 +82,7 @@ export function SiteHeader({
             ))}
           </span>
 
-          <span className="ml-auto flex items-center gap-2 sm:gap-3">
+          <span className="ml-auto flex items-center gap-1 sm:gap-2">
 
             {consoleApi && (
               <button
@@ -90,10 +90,10 @@ export function SiteHeader({
                 onClick={consoleApi.open}
                 title={t.adminConsole.open}
                 aria-label={t.adminConsole.open}
-                className="hud-btn inline-flex items-center gap-1.5 !px-2.5 !py-1"
+                className="hud-btn inline-flex items-center gap-1.5 !px-1.5 !py-1 sm:!px-2.5"
               >
                 <MagnifyingGlassIcon className="h-3.5 w-3.5" aria-hidden />
-                <span className="hidden font-mono text-[10px] tracking-widest sm:inline">
+                <span className="hidden font-mono text-[10px] tracking-widest lg:inline">
                   {t.adminConsole.openHint}
                 </span>
               </button>
@@ -112,7 +112,7 @@ export function SiteHeader({
                   <AvatarWithPresence lastSeenAt={user.lastSeenAt ?? null} size="sm">
                     <AvatarBadge size="sm" name={user.displayName ?? user.username} src={user.avatarUrl ?? null} className="!border-0" />
                   </AvatarWithPresence>
-                  <span className="max-w-[10rem] truncate text-current">{user.displayName ?? user.username}</span>
+                  <span className="hidden max-w-[8rem] truncate text-current lg:inline">{user.displayName ?? user.username}</span>
                 </Link>
                 <Link
                   href="/settings"
@@ -127,9 +127,11 @@ export function SiteHeader({
                   <Link
                     href="/admin"
                     onClick={guard()}
-                    className="hud-btn hud-btn-primary !px-3 !py-1 text-xs"
+                    aria-label={t.core.nav.admin}
+                    className="hud-btn hud-btn-primary !px-1.5 !py-1 text-xs sm:!px-3"
                   >
-                    {t.core.nav.admin}
+                    <ShieldCheckIcon aria-hidden className="size-4 sm:hidden" />
+                    <span className="hidden sm:inline">{t.core.nav.admin}</span>
                   </Link>
                 )}
                 <form action={logoutAction} className="hidden sm:block">
@@ -155,7 +157,7 @@ export function SiteHeader({
               aria-label={t.core.nav.menu}
               aria-expanded={open}
               onClick={() => setOpen((v) => !v)}
-              className="hud-btn !px-2 !py-1 md:hidden"
+              className="hud-btn !px-2 !py-1 min-[1120px]:hidden"
             >
               {open ? <XMarkIcon className="h-[18px] w-[18px]" /> : <Bars3Icon className="h-[18px] w-[18px]" />}
             </button>
@@ -164,7 +166,7 @@ export function SiteHeader({
 
         {/* Mobile dropdown */}
         {open && (
-          <div className="border-t border-[#3d3d34] py-2 md:hidden">
+          <div className="border-t border-[#3d3d34] py-2 min-[1120px]:hidden">
             <ul className="flex flex-col">
               {navLinks.map((l) => (
                 <li key={l.href}>

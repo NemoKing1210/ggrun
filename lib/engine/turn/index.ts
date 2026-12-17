@@ -10,6 +10,8 @@
  * scenario proves is the turn players get, not a copy of it.
  */
 import { applyCellEffect } from "../board/cell-effects";
+import { findBypass } from "../board/bypass";
+import { canStopAt, tacticalStopsEnabled } from "../board/tactical-stops";
 import {
   applyMovementModifiers,
   diceResult,
@@ -54,6 +56,10 @@ export interface PlayTurnInput {
   turn: { rollSeq: number; outcome: "passed" | "dropped" };
   /** The cell at a position; null where there is none (a season without a board). */
   cellAt: (position: number) => TurnCell | null;
+  /** A target the player armed before the throw, backed by an available charge. */
+  stopAt?: number;
+  /** The specific pair chosen before the dice, verified again on replay. */
+  bypass?: string;
   /** The holder's statuses at one hook — loaded once, queried per hook. */
   hooks: (hook: TurnHook, turn: HookTurnContext) => IeeModifiers;
   /**
@@ -108,8 +114,11 @@ export interface PlayedTurn {
   objects: FiredObject[];
   /** `noMove`: the token stays, so no cell fires and no wheel spins. */
   moveCancelled: boolean;
+  /** Spend a stop charge only when the chosen cell shortened the walk. */
+  stoppedByChoice: boolean;
   /** The cell the move ended on; null when it was cancelled or there is no board. */
   landed: TurnCell | null;
+  bypassed: boolean;
   /** A status vetoed the landing cell (`skipCellEffect`). */
   cellAbsorbed: boolean;
   /** Where the turn leaves the token — a teleport cell may move it again. */
@@ -139,6 +148,15 @@ export function polarityForCell(cellType: string | null): Polarity | null {
   if (cellType === "bonus") return "positive";
   if (cellType === "penalty") return "negative";
   return null;
+}
+
+function plannedStop(input: PlayTurnInput, back: boolean, afterMove: IeeModifiers): number | undefined {
+  const { config, stopAt } = input;
+  if (!tacticalStopsEnabled(config)) return;
+  if (input.turn.outcome !== "passed" || back || afterMove.cancelMove || afterMove.forcedPosition !== null) return;
+  if (!canStopAt(stopAt, input.position, config.board.size - 1)) return;
+  const cell = input.cellAt(stopAt);
+  if (cell && cell.cellType !== "finish") return stopAt;
 }
 
 export function playTurn(input: PlayTurnInput): PlayedTurn {
@@ -191,7 +209,7 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
   const moveCancelled = afterMove.cancelMove;
 
   // 7 — the path (wave D, spec §7.7): the move walks to where it ends, and the
-  // objects on its way act — a stop ends it there without a landing.
+  // objects on its way act. An object can prevent the landing. A tactical stop keeps it.
   const back = result.direction === null ? turn.outcome === "dropped" : result.direction === "back";
   // Position overrides specify a destination only. A regular move also knows the full
   // distance behind its wrapped destination, including complete circuits of the board.
@@ -204,6 +222,7 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     board: config.board,
     distance: hasLoopDistance ? directedSteps : undefined,
     cancelled: moveCancelled,
+    stopAt: plannedStop(input, back, afterMove),
     objectAt: input.objectAt,
     turn: {
       ...turn,
@@ -234,7 +253,13 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
   const extraWheels: Polarity[] = [];
 
   // A cell fires only at the end of a move: a cancelled one lands nowhere, nor does one an object stopped.
-  const landed = moveCancelled || walk.stoppedAt !== null ? null : input.cellAt(finalPosition);
+  const destination = moveCancelled || walk.stoppedAt !== null ? null : input.cellAt(finalPosition);
+  const lane = input.bypass && input.stopAt === undefined && turn.outcome === "passed" && !back &&
+    afterMove.forcedPosition === null && destination
+    ? findBypass(config.board, { ...config.dice, ...config.points }, input.position, input.balancePoints, input.cellAt)
+    : undefined;
+  const bypassed = !!lane && lane.key === input.bypass && (finalPosition === lane.bonus || finalPosition === lane.penalty);
+  const landed: TurnCell | null = bypassed ? { position: finalPosition, cellType: "normal", config: {} } : destination;
   if (landed) {
     const cellTurn: HookTurnContext = {
       ...turn,
@@ -313,6 +338,8 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     segments,
     objects: walk.fired,
     moveCancelled,
+    stoppedByChoice: walk.stoppedByChoice,
+    bypassed,
     landed,
     cellAbsorbed,
     finalPosition,
@@ -327,6 +354,18 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     extraWheels,
     reachedFinish: input.cellAt(finalPosition)?.cellType === "finish",
   };
+}
+
+interface WalkResult {
+  end: number;
+  steps: number;
+  /** An object stopped the walk at this cell and replaces its landing. */
+  stoppedAt: number | null;
+  /** The player shortened the walk and lands on the chosen cell. */
+  stoppedByChoice: boolean;
+  push: number;
+  spin: Polarity | null;
+  fired: FiredObject[];
 }
 
 /**
@@ -345,24 +384,31 @@ export function walkPath(input: {
   /** Directed travel before wrapping, when the move carries its original distance. */
   distance?: number;
   cancelled: boolean;
+  /** Eligible tactical target on a forward walk. Its landing still fires. */
+  stopAt?: number;
   objectAt?: (position: number) => TurnObject | null;
   /** What the objects' rules read of the turn: its roll, outcome and dice. */
   turn: HookTurnContext;
-}): { end: number; steps: number; stoppedAt: number | null; push: number; spin: Polarity | null; fired: FiredObject[] } {
+}): WalkResult {
   const { from, to, back, board } = input;
-  const out = { end: to, steps: 0, stoppedAt: null as number | null, push: 0, spin: null as Polarity | null, fired: [] as FiredObject[] };
+  const out: WalkResult = { end: to, steps: 0, stoppedAt: null, stoppedByChoice: false, push: 0, spin: null, fired: [] };
   if (input.cancelled) return out;
   const size = board.size;
   let remaining = board.loop ? (back ? from - to : to - from) : Math.abs(to - from);
   if (board.loop) remaining = input.distance ?? ((remaining % size) + size) % size;
   const step = back ? -1 : 1;
-  if (!input.objectAt) {
+  if (!input.objectAt && input.stopAt === undefined) {
     out.steps = board.loop ? step * remaining : to - from;
     return out;
   }
   let at = from;
   const met = new Set<string>();
   while (remaining > 0) {
+    // Test on departure. Objects on the target have acted, and an exact landing costs nothing.
+    if (at === input.stopAt) {
+      out.stoppedByChoice = true;
+      break;
+    }
     // Each object fires on first entry. After one orbit every cell has been inspected.
     if (board.loop && Math.abs(out.steps) === size) {
       out.steps += remaining * step;
@@ -374,7 +420,7 @@ export function walkPath(input: {
     at = board.loop ? ((next % size) + size) % size : next;
     remaining -= 1;
     out.steps += step;
-    const object = input.objectAt(at);
+    const object = input.objectAt?.(at);
     if (!object || met.has(object.instanceId)) continue;
     met.add(object.instanceId);
     const answer = object.enter(input.turn);

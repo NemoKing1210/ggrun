@@ -6,15 +6,19 @@ import { useRealtimeEvent } from "@/components/realtime/realtime-provider";
 import { userRoom } from "@/lib/realtime/protocol";
 
 /**
- * Refreshes the page when one of the user's decisions opens or is settled
- * (docs/IEE_CONSTRUCTOR_SPEC.md §7.6) — a question to answer, or one a judge
- * or the default answered. The event is a hint: what the question asks is
- * read from the page the refresh brings.
+ * Refresh HQ for a decision change or a returned challenge. Only the private
+ * page supplies the player's proof and the judge's feedback.
  */
 export function DecisionsLiveRefresh({ userId, seasonId }: { userId: string; seasonId: string }) {
   const router = useRouter();
-  useRealtimeEvent(userRoom(userId), "decisions:update", (payload) => {
+  const room = userRoom(userId);
+  useRealtimeEvent(room, "decisions:update", (payload) => {
     if (payload.seasonId === seasonId) router.refresh();
+  });
+  useRealtimeEvent(room, "notifications:created", (payload) => {
+    if (payload.kind === "challenge_revision" && payload.userId === userId && payload.data.seasonId === seasonId) {
+      router.refresh();
+    }
   });
   return null;
 }

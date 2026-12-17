@@ -10,6 +10,7 @@ import { cn } from "@/lib/shared/utils/cn";
 import { AvatarFallback } from "@/components/ui/AvatarFallback";
 import { useRealtime, useRealtimeConnects, useRealtimeEvent } from "@/components/realtime/realtime-provider";
 import { CHAT_ROOM, type ChatMessageBroadcast } from "@/lib/realtime/protocol";
+import { CHAT_LIMIT, onChatDraft, type ChatDraft } from "./draft";
 
 type ChatMsg = {
   id: string;
@@ -264,7 +265,8 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [sending, setSending] = useState(false);
-  const [input, setInput] = useState("");
+  const [{ draft, suggestion }, setComposer] = useState<{ draft: ChatDraft; suggestion?: ChatDraft }>({ draft: { text: "" } });
+  const input = draft.text;
   const [error, setError] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
   /** Socket-delivered alerts raised above the launcher while the drawer is shut. */
@@ -273,6 +275,7 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
   const [typists, setTypists] = useState<Record<string, { name: string; ts: number }>>({});
   const lastTypingSentRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const topSentinelRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const initialLoaded = useRef(false);
@@ -489,10 +492,10 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
  document.documentElement.style.overflow = "hidden";
  document.body.style.overscrollBehavior = "none";
  if (scrollbarW > 0) document.body.style.paddingRight = `${scrollbarW}px`;
- // iOS: prevent scroll outside the message list
+ // iOS: keep long messages and drafts scrollable without moving the page.
  const onTouchMove = (e: TouchEvent) => {
  const t = e.target as Node | null;
- if (listRef.current && t && listRef.current.contains(t)) return;
+ if (t && (listRef.current?.contains(t) || composerRef.current?.contains(t))) return;
  e.preventDefault();
  };
  document.addEventListener("touchmove", onTouchMove, { passive: false });
@@ -506,7 +509,6 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
  }, [open]);
 
   // Esc to close + autofocus composer
-  const composerRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -514,9 +516,23 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
     };
     window.addEventListener("keydown", onKey);
     // focus composer next frame
-    requestAnimationFrame(() => composerRef.current?.focus());
-    return () => window.removeEventListener("keydown", onKey);
+    const frame = requestAnimationFrame(() => composerRef.current?.focus());
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    return onChatDraft((incoming) => {
+      setOpen(true);
+      setComposer((current) => current.draft.text && current.draft.text !== incoming.text
+        ? { ...current, suggestion: incoming }
+        : { draft: incoming });
+      if (openRef.current) composerRef.current?.focus();
+    });
+  }, [isAuthenticated]);
 
   /** Announce "I am typing" — client-throttled to one emit per 2.5s (the
   server throttles again per socket, so bursts can never spam the room). */
@@ -553,7 +569,8 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
     return out;
   }, [msgs]);
 
-  const canSend = isAuthenticated && input.trim().length > 0 && input.trim().length <= 1000 && !sending;
+  const canSend = isAuthenticated && input.trim().length > 0 && input.trim().length <= CHAT_LIMIT && !sending;
+  const combined = suggestion ? (input ? input + "\n" : "") + suggestion.text : "";
 
   const handleSend = async () => {
     const trimmed = input.trim();
@@ -561,7 +578,7 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
       setError(chatT.emptyContent);
       return;
     }
-    if (trimmed.length > 1000) {
+    if (trimmed.length > CHAT_LIMIT) {
       setError(chatT.tooLong);
       return;
     }
@@ -599,7 +616,8 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
         const next = [...prev, normalized].sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
         return next.length > 300 ? next.slice(-300) : next;
       });
-      setInput("");
+      // The response can arrive after a new draft was typed or opened from HQ.
+      setComposer((current) => current.draft === draft ? { ...current, draft: { text: "" } } : current);
       requestAnimationFrame(() => scrollToBottom(true));
     } catch {
       setError(chatT.error);
@@ -705,6 +723,7 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
       {/* Panel — slides from right — HUD tactical */}
       <div
         aria-hidden={!open}
+        inert={!open}
         className={[
           "fixed inset-y-0 right-0 z-50 flex w-full max-w-[520px] flex-col border-l-2 border-amber/25 bg-[#0a0a08] shadow-[0_0_48px_rgba(0,0,0,0.85),0_0_24px_rgba(242,169,0,0.10)] transition-transform duration-300 ease-out",
           "[clip-path:polygon(12px_0,100%_0,100%_100%,0_100%,0_12px)]",
@@ -736,7 +755,7 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
                 )}
               </div>
               <p className="mt-1 font-mono text-[11px] uppercase tracking-widest text-dim/80 flex items-center gap-2">
-                <span className="hidden sm:inline">{chatT.hint}</span>
+                <span>{chatT.hint}</span>
                 <span className="size-1 rounded-full bg-dim/30 hidden sm:inline-block" aria-hidden />
                 <span className="text-dim/60">{msgs.length > 0 ? format(chatT.messageCount, { count: String(msgs.length) }) : '—'}</span>
               </p>
@@ -851,20 +870,48 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
                 : format(chatT.typingMany, { names: typingNames.join(", ") })}
             </p>
           )}
+          {isAuthenticated && suggestion && (
+            <div className="mb-2 border-l-2 border-amber/50 bg-amber/5 px-3 py-2">
+              <div role="status" className="text-base leading-snug text-zinc-200">
+                <p className="font-mono text-xs uppercase tracking-widest text-amber">{chatT.suggestion}</p>
+                <p className="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{suggestion.text}</p>
+                {combined.length > CHAT_LIMIT && <p className="text-amber">{chatT.noRoom}</p>}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" className="hud-btn min-h-11 text-sm" disabled={sending || combined.length > CHAT_LIMIT}
+                  onClick={() => {
+                    setComposer({ draft: { text: combined, shortened: draft.shortened || suggestion.shortened } });
+                    composerRef.current?.focus();
+                  }}>
+                  {chatT.insert}
+                </button>
+                <button type="button" className="hud-btn min-h-11 text-sm"
+                  onClick={() => { setComposer({ draft }); composerRef.current?.focus(); }}>
+                  {chatT.dismiss}
+                </button>
+              </div>
+            </div>
+          )}
+          {isAuthenticated && draft.shortened && <p className="mb-2 text-base text-amber" role="status">{chatT.shortened}</p>}
           <div className="relative">
             <textarea
               ref={composerRef}
               disabled={!isAuthenticated}
-              value={input}
-              onChange={(e) => { setInput(e.target.value); sendTypingHint(); }}
+              aria-label={chatT.hint}
+              value={isAuthenticated ? input : ""}
+              onChange={(e) => {
+                const text = e.target.value;
+                setComposer((current) => ({ ...current, draft: { text } }));
+                sendTypingHint();
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   if (canSend) handleSend();
                 }
               }}
               rows={3}
-              maxLength={1000}
+              maxLength={CHAT_LIMIT}
               placeholder={isAuthenticated ? chatT.placeholder : chatT.loginHint}
               className="min-h-[64px] max-h-36 w-full resize-none border border-[#2a2a21] bg-[#080807] px-3.5 py-3 pr-[56px] font-mono text-[13px] leading-relaxed text-zinc-100 placeholder:text-dim/50 focus:border-amber/30 focus:outline-none focus:ring-1 focus:ring-amber/15 disabled:opacity-60 disabled:cursor-not-allowed [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]"
             />
@@ -880,12 +927,12 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
             </button>
           </div>
           {(() => {
-            const len = input.trim().length;
-            const pct = len / 1000;
+            const len = isAuthenticated ? input.length : 0;
+            const pct = len / CHAT_LIMIT;
             const col = pct > 0.95 ? "text-red-400" : pct > 0.8 ? "text-amber" : "text-dim/60";
             return (
               <div className="mt-2 flex items-center justify-between gap-2">
-                <p className={"font-mono text-[10px] tracking-widest transition-colors " + col}>{len}/1000</p>
+                <p className={"font-mono text-[10px] tracking-widest transition-colors " + col}>{len}/{CHAT_LIMIT}</p>
                 <p className="font-mono text-[10px] tracking-widest text-dim/40 hidden sm:block">{chatT.newlineHint}</p>
               </div>
             );

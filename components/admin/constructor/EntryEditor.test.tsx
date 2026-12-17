@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 
 import { CORE_DOCS, CORE_ENTRY_IDS, type CoreKey } from "@/lib/engine/iee/core-docs";
 import type { EntryDoc } from "@/lib/engine/iee/dsl";
+import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
 import { skeletonDraft } from "@/lib/modules/iee/library/draft";
 
@@ -39,6 +40,7 @@ function open(doc: EntryDoc, over: Parameters<typeof entryScreenOf>[1] = {}) {
 
 /** The text a block shows, scoped to it. */
 const block = (id: string) => within(document.getElementById(id)!);
+const preview = () => within(document.querySelector("aside section")!);
 const panelText = () => document.body.textContent ?? "";
 
 beforeEach(() => {
@@ -168,6 +170,75 @@ describe("EntryEditor — the document as forms (plan §6 task 3.2)", () => {
     fireEvent.click(block("block-basics").getByRole("button", { name: t.ieeEditor.kind.item }));
     expect(document.getElementById("block-usage")).not.toBeNull();
     expect(document.getElementById("block-duration")).toBeNull();
+  });
+
+  it("switching a penalty effect to an item gives it cursed usage and keeps compatible rules", () => {
+    open(docOf("swamp"));
+    fireEvent.click(block("block-basics").getByRole("button", { name: t.ieeEditor.kind.item }));
+    expect(preview().getByText(t.iee.panel.cursed)).not.toBeNull();
+    expect(preview().queryByText(t.iee.panel.use)).toBeNull();
+    expect(block("block-rules").getByText("Your move is 1 cell shorter.")).not.toBeNull();
+    expect(screen.getByText(e.panel.ok)).not.toBeNull();
+  });
+
+  it("creates a reaction from an item with a pick and publishes only the new timing and dice rule", async () => {
+    open(skeletonDraft("second_throw", "item"));
+    const usage = block("block-usage");
+    fireEvent.click(usage.getByRole("button", { name: e.usage.picks.cell }));
+    const timing = usage.getByLabelText(new RegExp(`^${e.usage.window}`)) as HTMLSelectElement;
+    fireEvent.change(timing, { target: { value: "after_dice" } });
+    expect(timing.value).toBe("after_dice");
+    expect(preview().getByText(t.iee.panel.reactionMeta)).not.toBeNull();
+    expect(preview().queryByText(t.iee.panel.use)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: e.rules.add }));
+    const action = block("block-rules").getByLabelText(e.rules.addAction) as HTMLSelectElement;
+    expect([...action.options].map((o) => o.value)).not.toContain("placeObject");
+    fireEvent.change(action, { target: { value: "reroll" } });
+    expect(screen.getByText(e.panel.ok)).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: e.publish })[0]!);
+    });
+    const [, saved] = actions.saveEntryDraftAction.mock.calls[0]!;
+    expect(saved.usage).toEqual({ activation: "active", window: "after_dice", target: { who: "self" }, charges: 1 });
+    expect(saved.rules).toEqual([{ when: "onUse", do: [{ op: "reroll" }] }]);
+    expect(actions.publishEntryAction).toHaveBeenCalledWith(ENTRY_ID);
+  });
+
+  it("shows a stored reaction's actual timing in read-only mode", () => {
+    open(docOf("golden_coin"), { entry: { editable: false, kindLocked: true } });
+    const timing = block("block-usage").getByLabelText(new RegExp(`^${e.usage.window}`)) as HTMLSelectElement;
+    expect(timing.selectedOptions[0]?.textContent).toBe(t.iee.admin.window.after_dice);
+    expect(timing.disabled).toBe(true);
+    fireEvent.click(preview().getByRole("button", { name: "RU" }));
+    expect(preview().getByText(getDictionary("ru").iee.panel.reactionMeta)).not.toBeNull();
+    expect(preview().queryByText(t.iee.panel.use)).toBeNull();
+  });
+
+  it("can repair a saved reaction with an incompatible target and pick without changing its timing", () => {
+    const doc = docOf("golden_coin");
+    open({ ...doc, usage: { ...doc.usage!, target: { who: "other", filter: "leader" }, pick: "cell" } });
+    const usage = block("block-usage");
+    fireEvent.click(usage.getByRole("button", { name: t.iee.admin.target.self }));
+    fireEvent.click(usage.getByRole("button", { name: e.usage.picks.none }));
+    expect(usage.queryByRole("group", { name: e.usage.pick })).toBeNull();
+    expect(preview().getByText(t.iee.panel.reactionMeta)).not.toBeNull();
+    expect(screen.getByText(e.panel.ok)).not.toBeNull();
+  });
+
+  it("previews the target filter and the player's labels in the selected language", () => {
+    open(skeletonDraft("rival", "item"));
+    const usage = block("block-usage");
+    fireEvent.click(usage.getByRole("button", { name: t.iee.admin.target.other }));
+    fireEvent.change(usage.getByLabelText(new RegExp(`^${e.usage.filter}`)), { target: { value: "leader" } });
+    fireEvent.click(preview().getByRole("button", { name: "UK" }));
+    const uk = getDictionary("uk").iee;
+    expect(preview().getByText(uk.panel.filter.leader)).not.toBeNull();
+    expect(preview().getByText(uk.panel.use)).not.toBeNull();
+    expect(preview().getByText(uk.admin.window.anytime)).not.toBeNull();
+    fireEvent.change(usage.getByLabelText(new RegExp(`^${e.usage.window}`)), { target: { value: "after_dice" } });
+    expect(preview().queryByText(uk.panel.filter.leader)).toBeNull();
+    expect(preview().getByText(uk.panel.reactionMeta)).not.toBeNull();
+    expect(usage.queryByLabelText(new RegExp(`^${e.usage.filter}`))).toBeNull();
   });
 
   it("a published entry keeps its kind", () => {
@@ -551,10 +622,12 @@ describe("EntryEditor — the document as forms (plan §6 task 3.2)", () => {
     const usage = block("block-usage");
     fireEvent.click(usage.getByRole("button", { name: e.usage.picks.genre }));
     expect(panelText()).toContain("Use at any time, picking a genre. Single use.");
+    expect(usage.queryByRole("button", { name: t.iee.admin.target.other })).toBeNull();
     // The pick goes nowhere until the use hands its user an effect.
     expect(usage.getByText(t.ieeEditor.issues.pick_unused)).not.toBeNull();
     fireEvent.click(usage.getByRole("button", { name: e.usage.picks.none }));
     expect(usage.queryByText(t.ieeEditor.issues.pick_unused)).toBeNull();
+    expect(usage.getByRole("button", { name: t.iee.admin.target.other }).hasAttribute("disabled")).toBe(false);
   });
 
   it("an item that stands on the board: its use picks a cell, and a move entering the cell meets it (wave D, spec §6.18)", () => {

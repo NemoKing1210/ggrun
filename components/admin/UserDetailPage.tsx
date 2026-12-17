@@ -1032,6 +1032,7 @@ function ModerationPanel({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs">
+                        {req.technical && <Badge variant="sky" size="sm">{t.core.dashboard.technical.label}</Badge>}
                         <span className="inline-flex items-center gap-1.5 text-zinc-200">
                           <FilmIcon className="size-3.5 shrink-0 text-amber" aria-hidden />
                           {req.gameTitle ?? "—"}
@@ -1061,7 +1062,7 @@ function ModerationPanel({
                       rejectAction={rejectRerollAction}
                       approveLabel={m.approve}
                       rejectLabel={m.reject}
-                      approveConfirm={format(m.approveConfirm, { player: playerName })}
+                      approveConfirm={format(req.technical ? t.core.dashboard.technical.approveConfirm : m.approveConfirm, { player: playerName })}
                       rejectPlaceholder={m.rejectPlaceholder}
                     />
                   ) : (

@@ -20,6 +20,9 @@ import { Chip } from "@/components/ui/Chip";
 import type { EntryArt } from "@/lib/engine";
 import { aboveRarity, suggestedRarity, type Issue, type Locale } from "@/lib/engine/iee/dsl";
 import { useI18n } from "@/lib/i18n/client";
+import { iee as en } from "@/lib/i18n/dictionaries/en/iee";
+import { iee as ru } from "@/lib/i18n/dictionaries/ru/iee";
+import { iee as uk } from "@/lib/i18n/dictionaries/uk/iee";
 import { format } from "@/lib/i18n/format";
 import { issueSpot, type DraftPreview } from "@/lib/modules/iee/library/draft";
 import type { EntryScreen } from "@/lib/modules/iee/library/screens";
@@ -29,6 +32,8 @@ import { useEditor } from "./editor-context";
 import { ScenarioSummary } from "./ScenariosBlock";
 
 const LOCALES: Locale[] = ["ru", "en", "uk"];
+// Only the card follows its language switch. All editor controls keep the site locale.
+const CARD_LABELS = { en, ru, uk };
 
 /** Scrolls to the block, rule or field a check points at. */
 export function goToIssue(issue: Issue): void {
@@ -81,7 +86,7 @@ export function SidePanel({
           </div>
         </div>
         <p className="mb-3 text-xs text-zinc-500">{p.previewHint}</p>
-        <ul>
+        <ul lang={cardLocale}>
           <PreviewCard preview={preview} art={art} locale={cardLocale} slug={doc.slug} />
         </ul>
       </section>
@@ -225,13 +230,12 @@ function IssueList({ title, issues, tone }: { title: string; issues: readonly Is
 
 /** The dashboard's own card, filled from the draft: what a player will hold. */
 function PreviewCard({ preview, art, locale, slug }: { preview: DraftPreview; art: EntryArt; locale: Locale; slug: string }) {
-  const { t } = useI18n();
-  const p = t.iee.panel;
-  const panel = t.ieeEditor.entry.panel;
+  const { panel: p, admin, polarity } = CARD_LABELS[locale];
 
   if (preview.kind === "item") {
     const usage = preview.usage;
     const active = (usage?.activation ?? "active") === "active";
+    const reaction = active && usage?.window === "after_dice";
     // As the inventory draws it: a cursed item wears the penalty's colours, and nothing is used but an active one.
     const cursed = usage?.activation === "cursed";
     const aimed = active && (usage?.target === "other" || usage?.target === "any");
@@ -253,12 +257,14 @@ function PreviewCard({ preview, art, locale, slug }: { preview: DraftPreview; ar
         flavor={preview.flavor?.[locale]}
         footer={
           usage ? (
-            active ? (
+            reaction ? (
+              <CardMeta icon={BoltIcon}>{p.reactionMeta}</CardMeta>
+            ) : active ? (
               <>
-                {usage.window !== "after_dice" && <CardMeta icon={MapPinIcon}>{t.iee.admin.window[usage.window]}</CardMeta>}
-                {aimed && <CardMeta icon={UserIcon}>{t.iee.admin.target[usage.target]}</CardMeta>}
+                <CardMeta icon={MapPinIcon}>{admin.window[usage.window]}</CardMeta>
+                {aimed && <CardMeta icon={UserIcon}>{usage.filter ? p.filter[usage.filter] : admin.target[usage.target]}</CardMeta>}
                 <span className="hud-btn hud-btn-primary pointer-events-none ml-auto !px-4 !py-1.5 text-xs" aria-hidden>
-                  {panel.usePreview}
+                  {p.use}
                 </span>
               </>
             ) : (
@@ -294,7 +300,7 @@ function PreviewCard({ preview, art, locale, slug }: { preview: DraftPreview; ar
       stripe={negative ? "bg-danger" : "bg-military"}
       tile={<IeeArtTile entryKey={slug} kind="effect" glyph={preview.glyph} art={art} polarity={preview.polarity} size="md" />}
       title={preview.name[locale]}
-      badge={<Badge variant={negative ? "danger" : "military"}>{t.iee.polarity[preview.polarity]}</Badge>}
+      badge={<Badge variant={negative ? "danger" : "military"}>{polarity[preview.polarity]}</Badge>}
       description={preview.ruleText[locale]}
       flavor={preview.flavor?.[locale]}
       footer={
@@ -302,7 +308,7 @@ function PreviewCard({ preview, art, locale, slug }: { preview: DraftPreview; ar
           <DurationMeter left={count} total={count} tone={negative ? "danger" : "military"} label={label} />
         ) : (
           // An instant effect keeps nothing to count; anything else without a count stays for good.
-          <CardMeta icon={ClockIcon}>{duration?.unit === "instant" ? t.iee.admin.durationInstant : p.permanent}</CardMeta>
+          <CardMeta icon={ClockIcon}>{duration?.unit === "instant" ? admin.durationInstant : p.permanent}</CardMeta>
         )
       }
     />

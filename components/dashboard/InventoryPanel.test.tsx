@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n/client";
@@ -7,6 +7,7 @@ import { getDictionary } from "@/lib/i18n/dictionaries";
 import type { EntryView } from "@/lib/engine";
 import { coreRegistry } from "@/lib/modules/iee/registry";
 
+import { InventoryLauncher } from "./InventoryLauncher";
 import {
   InventoryPanel,
   type InventoryRow,
@@ -21,7 +22,9 @@ const p = t.iee.panel;
 const VIEWS = coreRegistry().viewsByKey();
 const view = (key: string, over: Partial<EntryView> = {}): EntryView => ({ ...VIEWS[key]!, ...over });
 
-const actions = vi.hoisted(() => ({ useItem: vi.fn(), pickGames: vi.fn(async (_id: string, _q: string) => [] as { id: string; title: string }[]) }));
+const actions = vi.hoisted(() => ({ inspect: vi.fn(), useItem: vi.fn(), pickGames: vi.fn(async (_id: string, _q: string) => [] as { id: string; title: string }[]) }));
+
+vi.mock("@/lib/modules/iee/actions/peer-inventory", () => ({ getPeerInventoryAction: actions.inspect }));
 
 vi.mock("@/lib/modules/iee/actions", () => ({
   useItemAction: actions.useItem,
@@ -58,34 +61,166 @@ const targetRow = (over: Partial<TargetRow> = {}): TargetRow => ({
   ...over,
 });
 
-function renderPanel(over: {
-  items?: InventoryRow[];
-  statuses?: StatusRow[];
-  targets?: TargetRow[];
-  allowTargeting?: boolean;
-  forbidden?: boolean;
-  deciding?: boolean;
-} = {}) {
-  return render(
+function panel(over: Partial<React.ComponentProps<typeof InventoryPanel>>) {
+  return (
     <I18nProvider locale="en" t={t}>
-      <InventoryPanel
-        items={over.items ?? []}
-        statuses={over.statuses ?? []}
-        targets={over.targets ?? []}
-        allowTargeting={over.allowTargeting ?? true}
-        {...(over.forbidden !== undefined ? { forbidden: over.forbidden } : {})}
-        {...(over.deciding !== undefined ? { deciding: over.deciding } : {})}
-      />
-    </I18nProvider>,
+      <InventoryPanel items={[]} statuses={[]} targets={[]} allowTargeting {...over} />
+    </I18nProvider>
   );
 }
 
+function renderPanel(over: Partial<React.ComponentProps<typeof InventoryPanel>> = {}) {
+  return render(panel(over));
+}
+
 beforeEach(() => {
+  actions.inspect.mockReset();
   actions.useItem.mockReset();
   actions.useItem.mockResolvedValue({ ok: "self_item" });
 });
 
 afterEach(() => cleanup());
+
+describe("InventoryLauncher", () => {
+  function launcher(over: Partial<React.ComponentProps<typeof InventoryLauncher>> = {}) {
+    return (
+      <I18nProvider locale="en" t={t}>
+        <InventoryLauncher items={[]} statuses={[]} targets={[]} allowTargeting userId="user-1" {...over} />
+      </I18nProvider>
+    );
+  }
+
+  const opener = () => screen.getByRole("button", { name: /Open bag/ });
+  const bag = () => within(screen.getByRole("dialog", { name: p.inventory }));
+  const meter = () => bag().getByRole("meter", { name: p.condition });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("keeps slots and actions in the bag and starts calm without effects", async () => {
+    render(launcher({ items: [itemRow()] }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: p.use })).toBeNull();
+    const trigger = opener();
+    expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(meter().getAttribute("aria-valuetext")).toBe(p.moods.neutral);
+    expect(bag().getByRole("button", { name: p.use })).toBeTruthy();
+    fireEvent.click(bag().getByRole("button", { name: t.core.dashboard.close }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+    expect(actions.useItem).not.toHaveBeenCalled();
+  });
+
+  it("updates the selected character across all five moods as active effects change", () => {
+    const { rerender } = render(launcher());
+    fireEvent.click(opener());
+    fireEvent.click(bag().getByRole("button", { name: p.heroes.fox }));
+    const effects = (key: string, count: number) => Array.from({ length: count }, (_, i) =>
+      statusRow({ id: key + i, view: view(key) }),
+    );
+    for (const [positive, negative, level, mood] of [
+      [0, 4, -2, "misery"],
+      [1, 2, -1, "sad"],
+      [2, 2, 0, "neutral"],
+      [3, 2, 1, "happy"],
+      [4, 0, 2, "bliss"],
+    ] as const) {
+      rerender(launcher({ statuses: [...effects("lucky", positive), ...effects("unlucky", negative)] }));
+      expect(meter().getAttribute("aria-valuenow")).toBe(String(level));
+      expect(bag().getByRole("img", { name: `${p.heroes.fox} · ${p.moods[mood]}` })).toBeTruthy();
+    }
+    expect(actions.useItem).not.toHaveBeenCalled();
+  });
+
+  it("remembers the character across seasons without sharing it with another account", () => {
+    const { unmount } = render(launcher({ selfId: "season-one" }));
+    fireEvent.click(opener());
+    fireEvent.click(bag().getByRole("button", { name: p.heroes.pilot }));
+    unmount();
+    const { rerender } = render(launcher({ selfId: "season-two" }));
+    fireEvent.click(opener());
+    expect(bag().getByRole("button", { name: p.heroes.pilot, pressed: true })).toBeTruthy();
+    rerender(launcher({ userId: "user-2" }));
+    expect(bag().getByRole("button", { name: p.heroes.mechanic, pressed: true })).toBeTruthy();
+  });
+
+  it("allows choosing a character even when the browser denies storage", () => {
+    const deny = () => { throw new DOMException("Blocked", "SecurityError"); };
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(deny);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(deny);
+    render(launcher());
+    fireEvent.click(opener());
+    fireEvent.click(bag().getByRole("button", { name: p.heroes.pilot }));
+    expect(bag().getByRole("button", { name: p.heroes.pilot, pressed: true })).toBeTruthy();
+  });
+
+  it.each(["hex_scroll", "trade_scroll"])("inspects the recipient without spending %s until the explicit use", async (key) => {
+    actions.inspect.mockResolvedValue({
+      items: [{ view: view("speed_boots"), chargesLeft: 2 }],
+      statuses: [{ view: view("unlucky"), remaining: 2 }],
+      itemsHidden: false,
+    });
+    render(launcher({
+      items: [itemRow({ id: "my-scroll", view: view(key) }), itemRow({ id: "spare" })],
+      targets: [targetRow()],
+    }));
+    fireEvent.click(opener());
+    fireEvent.click(bag().getByRole("button", { name: p.use }));
+    const picker = within(screen.getByRole("dialog", { name: p.targetTitle }));
+    const inspect = picker.getByRole("button", { name: "Inventory · Bob" });
+    expect(actions.inspect).not.toHaveBeenCalled();
+    inspect.focus();
+    fireEvent.click(inspect);
+    const dialog = screen.getByRole("dialog", { name: "Inventory · Bob" });
+    const peer = within(dialog);
+    await peer.findByRole("button", { name: /Boots of Speed/ });
+    expect(actions.inspect).toHaveBeenCalledExactlyOnceWith("sp2");
+    expect(peer.getByText(p.usesLeft.replace("{count}", "2"))).toBeTruthy();
+    expect(peer.getByRole("meter").getAttribute("aria-valuenow")).toBe("-1");
+    expect(dialog.querySelector("form")).toBeNull();
+    fireEvent.click(peer.getByRole("button", { name: /Unlucky/ }));
+    expect(peer.getByRole("heading", { name: "Unlucky" })).toBeTruthy();
+    expect(peer.queryByText(p.fromCell)).toBeNull();
+    expect(peer.getByText(p.expiresIn.replace("{count}", "2"))).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(inspect));
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+    expect(actions.useItem).not.toHaveBeenCalled();
+    fireEvent.click(picker.getByRole("button", { name: "Use · Bob" }));
+    await waitFor(() => expect(actions.useItem).toHaveBeenCalledTimes(1));
+    expect(Object.fromEntries(actions.useItem.mock.calls[0][1] as FormData)).toEqual({
+      inventoryId: "my-scroll", targetSeasonPlayerId: "sp2",
+    });
+  });
+
+  it("shows failed uses in the target picker and dismisses only that picker on Escape", async () => {
+    actions.useItem.mockResolvedValue({ error: "Target moved" });
+    render(launcher({ items: [otherItem()], targets: [targetRow()] }));
+    fireEvent.click(opener());
+    const use = bag().getByRole("button", { name: p.use });
+    use.focus();
+    fireEvent.click(use);
+    const picker = within(screen.getByRole("dialog", { name: p.targetTitle }));
+    fireEvent.click(picker.getByRole("button", { name: "Use · Bob" }));
+    await waitFor(() => expect(picker.getByRole("alert").textContent).toBe("Target moved"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: p.targetTitle })).toBeNull();
+      expect(bag().getByRole("button", { name: p.use })).toBe(document.activeElement);
+    });
+    expect(document.body.style.overflow).toBe("hidden");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.body.style.overflow).toBe("");
+    });
+  });
+});
 
 describe("InventoryPanel empty states", () => {
   it("draws empty slots for both halves", () => {
@@ -95,10 +230,68 @@ describe("InventoryPanel empty states", () => {
   });
 });
 
+describe("InventoryPanel slot inspection", () => {
+  it("keeps effect durations visible while inspecting an item and never uses an effect", () => {
+    renderPanel({ items: [itemRow()], statuses: [statusRow({ castByUsername: "bob" })] });
+    expect(screen.getByRole("region", { name: p.heading })).toBeTruthy();
+    expect(screen.getByRole("region", { name: p.statusesHeading })).toBeTruthy();
+    const item = screen.getByRole("button", { name: /Boots of Speed/, pressed: true });
+    const effect = screen.getByRole("button", { name: /Unlucky/, pressed: false });
+    expect(effect.textContent).toContain(p.expiresIn.replace("{count}", "2"));
+    fireEvent.click(effect);
+    expect(screen.getByRole("heading", { name: "Unlucky" })).toBeTruthy();
+    expect(screen.getByText(VIEWS.unlucky!.ruleText.en)).toBeTruthy();
+    expect(screen.getByText(p.castBy.replace("{name}", "bob"))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: p.use })).toBeNull();
+    fireEvent.click(item);
+    expect(screen.getByRole("button", { name: p.use })).toBeTruthy();
+    expect(actions.useItem).not.toHaveBeenCalled();
+  });
+
+  it("uses the selected instance even if identical items change order", async () => {
+    const first = itemRow();
+    const second = itemRow({ id: "spare", chargesLeft: 2 });
+    const { rerender } = renderPanel({ items: [first, second] });
+    fireEvent.click(screen.getByRole("button", { name: /Boots of Speed/, pressed: false }));
+    rerender(panel({ items: [second, first] }));
+    expect(screen.getByText(p.usesLeft.replace("{count}", "2"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: p.use }));
+    await waitFor(() => expect(actions.useItem).toHaveBeenCalledTimes(1));
+    expect((actions.useItem.mock.calls[0][1] as FormData).get("inventoryId")).toBe("spare");
+  });
+
+  it("falls back to a live instance after removal, without transferring its target picker", async () => {
+    const { rerender } = renderPanel({ items: [otherItem(), itemRow({ id: "spare" })], targets: [targetRow()] });
+    fireEvent.click(screen.getByRole("button", { name: p.use }));
+    expect(screen.getByRole("dialog", { name: p.targetTitle })).toBeTruthy();
+    rerender(panel({ items: [itemRow({ id: "spare" })] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: /Boots of Speed/, pressed: true })).toBeTruthy();
+    expect(actions.useItem).not.toHaveBeenCalled();
+  });
+
+  it("shows why a use is blocked before and during a game or after the run ends", () => {
+    const boots = view("speed_boots");
+    const during = itemRow({ id: "during", view: { ...boots, usage: { ...boots.usage!, window: "on_open_roll" } } });
+    const { rerender } = renderPanel({ items: [itemRow()], hasOpenRoll: true });
+    const use = () => screen.getByRole("button", { name: p.use }) as HTMLButtonElement;
+    expect(use().disabled).toBe(true);
+    expect(screen.getByText(p.beforeGame)).toBeTruthy();
+    rerender(panel({ items: [during], hasOpenRoll: false }));
+    expect(use().disabled).toBe(true);
+    expect(screen.getByText(p.duringGame)).toBeTruthy();
+    rerender(panel({ items: [during], hasOpenRoll: true }));
+    expect(use().disabled).toBe(false);
+    rerender(panel({ items: [during], hasOpenRoll: true, inactive: true }));
+    expect(use().disabled).toBe(true);
+    expect(screen.getByText(p.inactive)).toBeTruthy();
+  });
+});
+
 describe("InventoryPanel items", () => {
   it("renders the entry's name, its rule text and the window vocabulary", () => {
     renderPanel({ items: [itemRow()] });
-    expect(screen.getByText("Boots of Speed")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Boots of Speed" })).toBeTruthy();
     expect(screen.getByText(VIEWS.speed_boots!.ruleText.en)).toBeTruthy();
     expect(screen.getByText(t.iee.admin.window.before_roll)).toBeTruthy();
   });
@@ -109,7 +302,7 @@ describe("InventoryPanel items", () => {
         <InventoryPanel items={[itemRow()]} statuses={[]} targets={[]} allowTargeting />
       </I18nProvider>,
     );
-    expect(screen.getByText(VIEWS.speed_boots!.name.ru)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: VIEWS.speed_boots!.name.ru })).toBeTruthy();
     expect(screen.getByText(VIEWS.speed_boots!.ruleText.ru)).toBeTruthy();
   });
 
@@ -192,13 +385,33 @@ describe("InventoryPanel items", () => {
 });
 
 describe("InventoryPanel target picker", () => {
+  it("lets a holder target themselves with an anyone item even when rivals are disabled", async () => {
+    const boots = view("speed_boots");
+    const anyone = itemRow({ view: { ...boots, usage: { ...boots.usage!, target: "any" } } });
+    renderPanel({ items: [anyone], targets: [targetRow()], selfId: "self-id", allowTargeting: false });
+    fireEvent.click(screen.getByRole("button", { name: p.use }));
+    expect(screen.queryByText("Bob")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: p.targetSelf }));
+    await waitFor(() => expect(actions.useItem).toHaveBeenCalledTimes(1));
+    expect((actions.useItem.mock.calls[0][1] as FormData).get("targetSeasonPlayerId")).toBe("self-id");
+  });
+
+  it("respects position filters when aiming at the holder", () => {
+    const boots = view("speed_boots");
+    const leaderOnly = itemRow({ view: { ...boots, usage: { ...boots.usage!, target: "any", filter: "leader" } } });
+    renderPanel({ items: [leaderOnly], selfId: "me", selfPosition: 3, targets: [targetRow({ position: 4 })] });
+    fireEvent.click(screen.getByRole("button", { name: p.use }));
+    expect(screen.queryByRole("button", { name: p.targetSelf })).toBeNull();
+    expect(screen.getByRole("button", { name: "Use · Bob" })).toBeTruthy();
+  });
+
   it("submits the chosen target with both ids", async () => {
     renderPanel({
       items: [otherItem({ id: "inv-9" })],
       targets: [targetRow({ seasonPlayerId: "sp2" })],
     });
     fireEvent.click(screen.getByRole("button", { name: p.use }));
-    fireEvent.click(screen.getByRole("button", { name: /Bob/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Use · Bob" }));
     await waitFor(() => expect(actions.useItem).toHaveBeenCalledTimes(1));
     const formData = actions.useItem.mock.calls[0][1] as FormData;
     expect(formData.get("inventoryId")).toBe("inv-9");
@@ -211,9 +424,10 @@ describe("InventoryPanel target picker", () => {
       targets: [targetRow({ targetable: false })],
     });
     fireEvent.click(screen.getByRole("button", { name: p.use }));
-    const target = screen.getByRole("button", { name: /Bob/ }) as HTMLButtonElement;
+    const target = screen.getByRole("button", { name: "Use · Bob" }) as HTMLButtonElement;
     expect(target.disabled).toBe(true);
     expect(screen.getByText(p.targetProtected)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Inventory · Bob" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("disables a rival out of reach and says so (wave B, spec §6.13)", () => {
@@ -222,8 +436,8 @@ describe("InventoryPanel target picker", () => {
       targets: [targetRow({ untargetable: true }), targetRow({ seasonPlayerId: "sp3", username: "cid", displayName: "Cid" })],
     });
     fireEvent.click(screen.getByRole("button", { name: p.use }));
-    expect((screen.getByRole("button", { name: /Bob/ }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: /Cid/ }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Use · Bob" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Use · Cid" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText(p.targetOutOfReach)).toBeTruthy();
   });
 
@@ -263,10 +477,10 @@ describe("InventoryPanel — picks and target filters (spec §6.10)", () => {
       statuses: [statusRow({ id: "s-bad", view: view("unlucky") }), statusRow({ id: "s-good", view: view("lucky") })],
     });
     fireEvent.click(screen.getByRole("button", { name: p.use }));
-    expect(screen.getByText(p.choiceTitle)).toBeTruthy();
-    // «Везение» is a bonus: not something it may take.
-    expect(screen.queryByRole("button", { name: /Lucky/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Unlucky/ }));
+    const choices = within(screen.getByRole("dialog", { name: p.choiceTitle }));
+    // Lucky is a bonus, so the amulet cannot remove it.
+    expect(choices.queryByRole("button", { name: /Lucky/ })).toBeNull();
+    fireEvent.click(choices.getByRole("button", { name: /Unlucky/ }));
     await waitFor(() => expect(actions.useItem).toHaveBeenCalledTimes(1));
     const formData = actions.useItem.mock.calls[0][1] as FormData;
     expect(formData.get("inventoryId")).toBe("inv-a");
@@ -408,11 +622,11 @@ describe("InventoryPanel — picks from the season's catalog (spec §6.12)", () 
         itemRow({ id: "inv-r", view: view("cleansing_salve") }),
       ],
     });
-    fireEvent.click(screen.getAllByRole("button", { name: p.use })[0]!);
-    expect(screen.getByText(p.choiceTitle)).toBeTruthy();
-    // «Очищающая мазь» is rare: not the stone's to turn.
-    expect(screen.queryByRole("button", { name: /Cleansing Salve/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Boots of Speed/ }));
+    fireEvent.click(screen.getByRole("button", { name: p.use }));
+    const choices = within(screen.getByRole("dialog", { name: p.choiceTitle }));
+    // The stone cannot turn the rare salve.
+    expect(choices.queryByRole("button", { name: /Cleansing Salve/ })).toBeNull();
+    fireEvent.click(choices.getByRole("button", { name: /Boots of Speed/ }));
     expect(actions.useItem).not.toHaveBeenCalled();
     expect(screen.getByText(p.entryTitle)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Hex Scroll/ }));
@@ -430,7 +644,7 @@ describe("InventoryPanel — picks from the season's catalog (spec §6.12)", () 
     const aimed: EntryView = { ...hex, key: "aimed", usage: { ...hex.usage!, entryChoice: { rarity: null, activation: null } } };
     renderPanel({ items: [itemRow({ id: "inv-x", view: aimed, entryOptions: offers })], targets: [targetRow({ seasonPlayerId: "sp2" })] });
     fireEvent.click(screen.getByRole("button", { name: p.use }));
-    fireEvent.click(screen.getByRole("button", { name: /Bob/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Select · Bob" }));
     expect(screen.getByText(p.entryTitle)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Boots of Speed/ }));
     await waitFor(() => expect(actions.useItem).toHaveBeenCalledTimes(1));

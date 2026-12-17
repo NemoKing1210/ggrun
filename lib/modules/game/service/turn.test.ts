@@ -1,5 +1,8 @@
+import { getTableName } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { playerMilestones, tacticalStops } from "@/db/schema";
 import type { Board, BoardCell, GameRoll, IeeInstanceRow, SeasonPlayer } from "@/db/schema";
 import { DEFAULT_SEASON_CONFIG, type SeasonConfig } from "@/lib/engine";
 import type { ExecContext } from "@/lib/modules/iee/executor";
@@ -30,6 +33,7 @@ const dbFake = vi.hoisted(() => {
     limit(...args: unknown[]): Chain;
     set(values: Record<string, unknown>): Chain;
     values(values: unknown): Chain;
+    onConflictDoNothing(): Chain;
     returning(...args: unknown[]): Chain;
     then(onFulfilled: (rows: unknown[]) => unknown): Promise<unknown>;
   }
@@ -38,6 +42,7 @@ const dbFake = vi.hoisted(() => {
   const claimedRolls: unknown[][] = [];
   const updates: { table: unknown; values: Record<string, unknown> }[] = [];
   const inserts: { table: unknown; values: unknown }[] = [];
+  const milestones: Array<typeof playerMilestones.$inferInsert> = [];
   function chain(resolve: () => unknown[]): Chain {
     const c: Chain = {
       from: () => c,
@@ -46,6 +51,7 @@ const dbFake = vi.hoisted(() => {
       limit: () => c,
       set: () => c,
       values: () => c,
+      onConflictDoNothing: () => c,
       returning: () => c,
       then: (onFulfilled) => Promise.resolve(resolve()).then(onFulfilled),
     };
@@ -63,9 +69,25 @@ const dbFake = vi.hoisted(() => {
       return c;
     },
     insert: (table: unknown) => {
-      const c = chain(() => []);
+      let ignoreConflicts = false;
+      let batch: typeof milestones = [];
+      const c = chain(() => {
+        for (const row of batch) {
+          if (milestones.some((saved) => saved.seasonPlayerId === row.seasonPlayerId && saved.position === row.position)) {
+            if (ignoreConflicts) continue;
+            throw new Error("Duplicate milestone");
+          }
+          milestones.push(row);
+        }
+        return [];
+      });
+      c.onConflictDoNothing = () => {
+        ignoreConflicts = true;
+        return c;
+      };
       c.values = (values: unknown) => {
         inserts.push({ table, values });
+        if (table === playerMilestones) batch = values as typeof milestones;
         return c;
       };
       c.returning = () => chain(() => returningResults.shift() ?? []);
@@ -80,12 +102,14 @@ const dbFake = vi.hoisted(() => {
     claimedRolls,
     updates,
     inserts,
+    milestones,
     reset: () => {
       selectResults.length = 0;
       returningResults.length = 0;
       claimedRolls.length = 0;
       updates.length = 0;
       inserts.length = 0;
+      milestones.length = 0;
     },
   };
 });
@@ -116,6 +140,16 @@ vi.mock("@/lib/modules/season/repository/seasons", () => seasons);
 
 const events = vi.hoisted(() => ({ assignEventFromCell: vi.fn() }));
 vi.mock("./events", () => events);
+
+const reports = vi.hoisted(() => ({
+  getPendingRerollForRoll: vi.fn(),
+  getPendingCompletionForRoll: vi.fn(),
+  lockOpenRoll: vi.fn(),
+}));
+vi.mock("@/lib/modules/catalog/repository", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/modules/catalog/repository")>()),
+  ...reports,
+}));
 
 const repo = vi.hoisted(() => ({
   listActiveInstances: vi.fn(),
@@ -266,6 +300,9 @@ beforeEach(() => {
   seasons.getMainBoard.mockResolvedValue(null);
   seasons.getBoardCells.mockResolvedValue([]);
   events.assignEventFromCell.mockResolvedValue([]);
+  reports.getPendingRerollForRoll.mockResolvedValue(null);
+  reports.getPendingCompletionForRoll.mockResolvedValue(null);
+  reports.lockOpenRoll.mockResolvedValue(true);
   mem = memoryStore({ balances: { "sp-1": 10 } });
   repo.listActiveInstances.mockImplementation(async (holder: string) => mem.store.activeForHolder(holder));
   context.executionContext.mockImplementation(
@@ -304,6 +341,29 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("reports competing with the turn claim", () => {
+  const finish = (outcome: "passed" | "dropped", completionRequestId?: string) => applyResolvedTurn({
+    sp: seasonPlayer(), roll: gameRoll(), outcome, completionRequestId, notes: "Done.", rating: null, config: config(),
+  });
+
+  it.each(["passed", "dropped"] as const)("rolls back a %s claim behind a pending replacement", async (outcome) => {
+    reports.getPendingRerollForRoll.mockResolvedValue({ id: "request-1", technical: true });
+    await expect(finish(outcome)).rejects.toMatchObject({ code: "gameRerollPending" });
+    expect(reports.getPendingRerollForRoll).toHaveBeenCalledWith("roll-1", dbFake.db);
+    expect(dbFake.inserts).toEqual([]);
+    expect(realtime.publish).not.toHaveBeenCalled();
+  });
+
+  it("only lets the judge resolve the exact completion under review", async () => {
+    reports.getPendingCompletionForRoll.mockResolvedValue({ id: "req-2" });
+    await expect(finish("passed")).rejects.toMatchObject({ code: "gameCompletionPending" });
+    await expect(finish("passed", "req-1")).rejects.toMatchObject({ code: "gameCompletionRequestNotFound" });
+    expect(dbFake.inserts).toEqual([]);
+    await expect(finish("passed", "req-2")).resolves.toMatchObject({ toPosition: 4 });
+    expect(dbFake.inserts.filter((write) => write.table === movesTable)).toHaveLength(1);
+  });
 });
 
 describe("applyResolvedTurn — movement and cell composition", () => {
@@ -486,6 +546,98 @@ describe("applyResolvedTurn — movement and cell composition", () => {
     expect(feedOfType("player_finished")).toMatchObject({
       payload: { position: 9, rollSeq: 5 },
     });
+  });
+});
+
+const spentStops = () => dbFake.inserts.filter((write) => write.table === tacticalStops).map((write) => write.values);
+
+describe("tactical stops on a confirmed move", () => {
+  const stop = { playerEventId: "challenge-1", target: 4 };
+  const resolve = () => applyResolvedTurn({
+    sp: seasonPlayer(), roll: gameRoll(), outcome: "passed", notes: null, rating: null, stop,
+    config: config({ iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, tacticalStops: true } }),
+  });
+
+  it("charges the chosen landing once and publishes the finish of the journey after a teleport", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    boardWith(cell(4, "teleport", { target: 7 }), cell(7, "normal"));
+    dbFake.returningResults.push([{ id: "stop-1" }]);
+    const result = await resolve();
+    expect(result.journey?.segments).toEqual([
+      { kind: "walk", from: 3, to: 4, steps: 1 },
+      { kind: "teleport", from: 4, to: 7, steps: 0 },
+    ]);
+    expect(spentStops()).toEqual([{ ...stop, moveId: "move-1" }]);
+    expect(feedOfType("moved")).toMatchObject({ payload: { from: 3, to: 7, dice: [6], stoppedAt: 4 } });
+  });
+
+  it("keeps the credit and the plan private on an exact landing", async () => {
+    boardWith(cell(4, "normal"));
+    expect(await resolve()).toMatchObject({ diceResults: [1], toPosition: 4 });
+    expect(spentStops()).toEqual([]);
+    expect(feedOfType("moved")?.payload).toEqual({ from: 3, to: 4, dice: [1], cellType: "normal" });
+  });
+
+  it("rejects a competing spend without announcing the move", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    boardWith(cell(4, "normal"));
+    dbFake.returningResults.push([]);
+    await expect(resolve()).rejects.toMatchObject({ code: "gameStopUnavailable" });
+    expect(feedOfType("moved")).toBeUndefined();
+    expect(realtime.publish).not.toHaveBeenCalled();
+  });
+});
+
+describe("confirmed milestone crossings", () => {
+  const pilot = config({ iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, milestones: true } });
+  const resolve = (position: number, outcome: "passed" | "dropped" = "passed", rollId = "roll-1") =>
+    applyResolvedTurn({
+      sp: seasonPlayer({ position }), roll: gameRoll({ id: rollId }), outcome, notes: null, rating: null, config: pilot,
+    });
+
+  it("records every stop in a single jump to the finish after the landing effect", async () => {
+    boardWith(cell(5, "teleport", { target: 39 }), cell(39, "finish"));
+    expect(await resolve(4)).toMatchObject({ toPosition: 39 });
+    expect(dbFake.inserts.filter((write) => write.table === playerMilestones)).toHaveLength(1);
+    expect(dbFake.milestones).toEqual([
+      { seasonPlayerId: "sp-1", moveId: "move-1", position: 6 },
+      { seasonPlayerId: "sp-1", moveId: "move-1", position: 12 },
+      { seasonPlayerId: "sp-1", moveId: "move-1", position: 18 },
+    ]);
+  });
+
+  it("ignores an apparent crossing when a portal takes the player back", async () => {
+    boardWith(cell(6, "teleport", { target: 4 }));
+    expect(await resolve(5)).toMatchObject({ toPosition: 4 });
+    expect(dbFake.inserts.filter((write) => write.table === playerMilestones)).toEqual([]);
+  });
+
+  it("keeps the first crossing after retreating and reaching the stop again", async () => {
+    boardWith(cell(6, "normal"), cell(4, "normal"), cell(7, "normal"));
+    dbFake.returningResults.push([{ id: "move-2" }], [{ id: "move-3" }]);
+    expect(await resolve(5)).toMatchObject({ toPosition: 6 });
+    expect(await resolve(6, "dropped", "roll-2")).toMatchObject({ toPosition: 4 });
+    vi.spyOn(Math, "random").mockReturnValue(0.4);
+    expect(await resolve(4, "passed", "roll-3")).toMatchObject({ toPosition: 7 });
+    expect(dbFake.milestones).toEqual([{ seasonPlayerId: "sp-1", moveId: "move-1", position: 6 }]);
+  });
+
+  it("records nothing for a cancelled move or a roll already claimed by another request", async () => {
+    boardWith(cell(6, "normal"));
+    holding("lost_time");
+    expect((await resolve(5)).journey?.cancelled).toBe(true);
+    dbFake.claimedRolls.push([]);
+    await expect(resolve(5, "passed", "roll-2")).rejects.toMatchObject({ code: "gameRollAlreadyResolved" });
+    expect(dbFake.inserts.filter((write) => write.table === playerMilestones)).toEqual([]);
+  });
+
+  it("enforces one stop per participant and clears crossings when reset deletes their moves", () => {
+    const table = getTableConfig(playerMilestones);
+    expect(table.uniqueConstraints.map((constraint) => constraint.columns.map((column) => column.name)))
+      .toContainEqual(["season_player_id", "position"]);
+    const moveKey = table.foreignKeys.find((key) => key.reference().columns[0]?.name === "move_id");
+    expect(moveKey?.onDelete).toBe("cascade");
+    expect(getTableName(moveKey!.reference().foreignTable)).toBe("moves");
   });
 });
 
@@ -1061,7 +1213,10 @@ describe("the reaction window — a turn in two transactions (wave B, spec §7.4
     return row;
   }
   const window = () => mem.decisions.find((d) => d.kind === "reaction_window")!;
-  const ieeOn = () => config({ iee: { ...structuredClone(DEFAULT_SEASON_CONFIG.iee), enabled: true } });
+  const ieeOn = () => config({
+    iee: { ...structuredClone(DEFAULT_SEASON_CONFIG.iee), enabled: true, milestones: true, tacticalStops: true },
+    board: { ...DEFAULT_SEASON_CONFIG.board, bypasses: true },
+  });
   const ops = () => mem.journal.map((j) => j.op);
   const movesInserted = () => dbFake.inserts.filter((i) => i.table === movesTable);
 
@@ -1072,9 +1227,9 @@ describe("the reaction window — a turn in two transactions (wave B, spec §7.4
     return applyResolvedTurn({ sp: seasonPlayer({ position: 3 }), roll: gameRoll(), outcome: "passed", notes: "gg", rating: 8, config: ieeOn(), ...over });
   }
 
-  /** Answers the window, the roll still open; fresh draws show 6 from here on. */
-  async function answer(choice: { option: string; picks?: string[] } | null, by: "player" | "judge" = "player") {
-    vi.spyOn(Math, "random").mockReturnValue(0.99);
+  /** Answers the window with the roll still open. Fresh draws show 6 by default. */
+  async function answer(choice: { option: string; picks?: string[] } | null, by: "player" | "judge" = "player", draw = 0.99) {
+    vi.spyOn(Math, "random").mockReturnValue(draw);
     dbFake.selectResults.push([gameRoll()], [{ title: "Hades" }]);
     dbFake.returningResults.push([{ id: "move-1" }]);
     return answerReactionWindow({ decision: window(), sp: seasonPlayer({ position: 3 }), config: ieeOn(), choice, by, userId: by === "judge" ? "judge-1" : "user-1" });
@@ -1109,6 +1264,17 @@ describe("the reaction window — a turn in two transactions (wave B, spec §7.4
     expect(decisionReads.announceDecisions).toHaveBeenCalledWith([expect.objectContaining({ kind: "reaction_window", status: "pending" })]);
   });
 
+  it("never opens a reaction window behind a replacement request or on an already replaced roll", async () => {
+    holdingOf(played.registry!, "coin");
+    reports.getPendingRerollForRoll.mockResolvedValueOnce({ id: "request-1", technical: true });
+    await expect(report()).rejects.toMatchObject({ code: "gameRerollPending" });
+    reports.lockOpenRoll.mockResolvedValueOnce(false);
+    await expect(report()).rejects.toMatchObject({ code: "gameRollAlreadyResolved" });
+    expect(mem.decisions).toEqual([]);
+    expect(dbFake.inserts).toEqual([]);
+    expect(decisionReads.announceDecisions).not.toHaveBeenCalled();
+  });
+
   it("accepting replays every draw: the move is the one shown, and the window is answered with it", async () => {
     holdingOf(played.registry!, "coin");
     await report();
@@ -1119,6 +1285,53 @@ describe("the reaction window — a turn in two transactions (wave B, spec §7.4
     expect(ops()).toEqual(["decision_open", "decision_resolve"]);
     expect(live("inst-coin")).toMatchObject({ status: "active", chargesLeft: 1 });
     expect(feedOfType("item_used")).toBeUndefined();
+  });
+
+  it("waits for the reaction before recording an apparent crossing", async () => {
+    holdingOf(played.registry!, "coin");
+    boardWith(cell(4, "teleport", { target: 12 }));
+    await report();
+    expect(dbFake.milestones).toEqual([]);
+    const turn = await answer({ option: "accept" });
+    expect(turn.toPosition).toBe(12);
+    expect(dbFake.milestones.map((entry) => entry.position)).toEqual([6, 12]);
+  });
+
+  it("keeps the bypass through a reaction and records only the actual normal landing", async () => {
+    holdingOf(played.registry!, "coin");
+    boardWith(cell(4, "bonus", { amount: 4 }), cell(5, "penalty", { steps: 2 }));
+    await report({ bypass: "4:5" });
+    expect(window().context).toMatchObject({ bypass: "4:5", view: { faces: [1], to: 4, cellType: "normal" } });
+    const turn = await answer({ option: "react", picks: ["inst-coin"] }, "player", 0.2);
+    expect(turn).toMatchObject({ diceResults: [2], toPosition: 5, newBalancePoints: 10 });
+    expect(feedOfType("moved")).toMatchObject({ payload: { to: 5, cellType: "normal", bypassed: true } });
+    expect(spentStops()).toEqual([]);
+  });
+
+  it("carries the plan through the reaction window and spends only when the reroll overshoots", async () => {
+    holdingOf(played.registry!, "coin");
+    const stop = { playerEventId: "challenge-1", target: 4 };
+    await report({ stop });
+    expect(window().context).toMatchObject({ stop, view: { faces: [1], to: 4 } });
+    expect(spentStops()).toEqual([]);
+    dbFake.returningResults.push([{ id: "stop-1" }]);
+    const turn = await answer({ option: "react", picks: ["inst-coin"] });
+    expect(turn).toMatchObject({ diceResults: [6], toPosition: 4 });
+    expect(spentStops()).toEqual([{ ...stop, moveId: "move-1" }]);
+    expect(dbFake.milestones).toEqual([]);
+    expect(feedOfType("moved")).toMatchObject({ payload: { dice: [6], to: 4, stoppedAt: 4 } });
+  });
+
+  it("keeps the credit when the preview needed a stop and the reroll lands exactly", async () => {
+    holdingOf(played.registry!, "coin");
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    await report({ stop: { playerEventId: "challenge-1", target: 4 } });
+    expect(window().context).toMatchObject({ view: { faces: [6], to: 4 } });
+    expect(spentStops()).toEqual([]);
+    const turn = await answer({ option: "react", picks: ["inst-coin"] }, "player", 0);
+    expect(turn).toMatchObject({ diceResults: [1], toPosition: 4 });
+    expect(spentStops()).toEqual([]);
+    expect(feedOfType("moved")?.payload).not.toHaveProperty("stoppedAt");
   });
 
   it("using the item: the throw again stands, its charge is spent, and the feed says what it did", async () => {

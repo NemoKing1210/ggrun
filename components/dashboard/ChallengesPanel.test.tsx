@@ -30,6 +30,7 @@ const challenge = (over: Partial<ChallengeRow> = {}): ChallengeRow => ({
 });
 
 function renderPanel(over: {
+  earnsStop?: boolean;
   challenges?: ChallengeRow[];
   itemNames?: Record<string, string>;
   effectNames?: Record<string, string>;
@@ -38,6 +39,7 @@ function renderPanel(over: {
     <I18nProvider locale="en" t={t}>
       <ChallengesPanel
         challenges={over.challenges ?? []}
+        earnsStop={over.earnsStop}
         itemNames={over.itemNames ?? {}}
         effectNames={over.effectNames ?? {}}
       />
@@ -57,6 +59,34 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("ChallengesPanel list", () => {
+  it("links an expedition submission back to the same landmark after reordering for revision", () => {
+    renderPanel({ challenges: [
+      challenge(),
+      challenge({ id: "c2", expedition: "observatory", status: "revision" }),
+    ] });
+    const link = screen.getByRole("link", { name: t.board.expedition.observatory.name });
+    expect(link.getAttribute("href")).toBe("#expedition-observatory");
+    expect(link.closest("li")?.id).toBe("challenge-observatory");
+    expect(screen.getAllByRole("listitem")[1].id).toBe("");
+  });
+
+  it("shows a pending stamp until approval and never promises one for a rejected task", () => {
+    const chapter = { theme: "fantasy", position: 6, slot: 1, track: "mastery" } as const;
+    const panel = renderPanel({ challenges: [challenge({ chapter, status: "submitted" })] });
+    expect(screen.getByText(/Earn the stamp for Dwarven Forge/)).toBeTruthy();
+    expect(screen.queryByText("Stamp · Dwarven Forge")).toBeNull();
+    panel.unmount();
+    const approved = renderPanel({ challenges: [challenge({ chapter, status: "approved" })] });
+    expect(screen.getByText("Stamp · Dwarven Forge")).toBeTruthy();
+    approved.unmount();
+    renderPanel({ challenges: [challenge({ chapter, status: "rejected" })] });
+    expect(screen.queryByText(/Dwarven Forge/)).toBeNull();
+  });
+  it("shows a stop as a reward even on an otherwise empty template", () => {
+    renderPanel({ earnsStop: true, challenges: [challenge()] });
+    expect(screen.getByText(`${e.reward}: ${e.rewardStop}`)).toBeTruthy();
+  });
+
   it("shows the empty hint when nothing is assigned", () => {
     renderPanel();
     expect(screen.getByText(e.empty)).toBeTruthy();
@@ -103,7 +133,29 @@ describe("ChallengesPanel list", () => {
 
   it("renders the judge's note when present", () => {
     renderPanel({ challenges: [challenge({ adminNote: "Nice run" })] });
-    expect(screen.getByText(`${e.adminNote}: Nice run`)).toBeTruthy();
+    expect(screen.getByText(e.adminNote)).toBeTruthy();
+    expect(screen.getByText("Nice run")).toBeTruthy();
+  });
+
+  it("places revision requests first and lets the runner amend the saved proof", async () => {
+    const submittedAt = "2026-10-12T10:00:00.000Z";
+    renderPanel({ challenges: [
+      challenge(),
+      challenge({ id: "c2", title: "Trophy", submittedAt, status: "revision", proof: "Old text", adminNote: "Show the trophy" }),
+    ] });
+    expect(screen.getAllByRole("listitem")[0].textContent).toContain(e.status.revision);
+    fireEvent.click(screen.getByRole("button", { name: e.revise }));
+    const proof = screen.getByPlaceholderText(e.proofPlaceholder) as HTMLTextAreaElement;
+    expect(proof.value).toBe("Old text");
+    const send = screen.getByRole("button", { name: e.resubmit }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.change(proof, { target: { value: "Trophy attached" } });
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(actions.submitProof).toHaveBeenCalledTimes(1));
+    expect(Object.fromEntries(actions.submitProof.mock.calls[0][1])).toEqual({
+      playerEventId: "c2", submittedAt, proof: "Trophy attached",
+    });
   });
 
   it("offers submit only for still-open challenges", () => {
@@ -164,11 +216,15 @@ describe("ChallengesPanel proof modal", () => {
     expect(formData.get("proof")).toBe("cleared it");
   });
 
-  it("closes the modal once the action succeeds", async () => {
-    renderPanel({ challenges: [challenge({ id: "c9", title: "Beat boss" })] });
-    openSubmit();
-    fireEvent.submit(screen.getByPlaceholderText(e.proofPlaceholder).closest("form") as HTMLFormElement);
-    await waitFor(() => expect(screen.queryByPlaceholderText(e.proofPlaceholder)).toBeNull());
+  it("closes each proof dialog after two consecutive successful submissions", async () => {
+    actions.submitProof.mockImplementation(async () => ({ ok: "submitted" }));
+    renderPanel({ challenges: [challenge({ id: "c9" }), challenge({ id: "c10" })] });
+    for (const index of [0, 1]) {
+      openSubmit(index);
+      fireEvent.submit(screen.getByPlaceholderText(e.proofPlaceholder).closest("form") as HTMLFormElement);
+      await waitFor(() => expect(screen.queryByPlaceholderText(e.proofPlaceholder)).toBeNull());
+    }
+    expect(actions.submitProof.mock.calls.map(([, data]) => data.get("playerEventId"))).toEqual(["c9", "c10"]);
   });
 
   it("surfaces an action error instead of closing", async () => {

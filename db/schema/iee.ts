@@ -35,6 +35,7 @@ import {
 import { files } from "./files";
 import { gameRolls } from "./games";
 import { moves } from "./moves";
+import { completionRequests } from "./moderation";
 import { seasonPlayers } from "./players";
 import { seasons } from "./seasons";
 import { users } from "./users";
@@ -499,6 +500,23 @@ export const playerEvents = pgTable(
     index("player_events_season_status_idx").on(t.seasonId, t.status),
     // F6: one assignment of a template per participant per season.
     unique("player_events_sp_template_uq").on(t.seasonPlayerId, t.eventKey),
+  ],
+);
+
+/** A moderated plan is private. Only a committed move can consume its challenge credit. */
+export const tacticalStops = pgTable(
+  "tactical_stops",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    playerEventId: uuid("player_event_id").notNull().references(() => playerEvents.id, { onDelete: "cascade" }),
+    target: integer("target").notNull(),
+    completionRequestId: uuid("completion_request_id").unique()
+      .references(() => completionRequests.id, { onDelete: "cascade" }),
+    moveId: uuid("move_id").unique().references(() => moves.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    uniqueIndex("tactical_stops_spent_uq").on(t.playerEventId).where(sql`${t.moveId} is not null`),
+    check("tactical_stops_origin", sql`${t.completionRequestId} is not null or ${t.moveId} is not null`),
   ],
 );
 

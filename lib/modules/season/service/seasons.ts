@@ -21,7 +21,9 @@ import { generateSeasonTitle } from "@/lib/shared/utils/season-names";
 import { logAdminAction, logEvent } from "@/lib/infrastructure/events";
 import { log } from "@/lib/infrastructure/logger";
 import { notifySeasonParticipants } from "@/lib/modules/notifications/service";
-import { BoardConfigSchema, DEFAULT_SEASON_CONFIG, SeasonConfigSchema } from "@/lib/engine";
+import { BoardConfigSchema, DEFAULT_SEASON_CONFIG, SeasonConfigSchema, type SeasonConfig } from "@/lib/engine";
+import { chapterLayoutChanged } from "@/lib/engine/board/milestones";
+import { expeditionChanged, expeditionConflict, expeditionKeys } from "@/lib/engine/board/expedition";
 import {
   boardMatchesConfig,
   boardShapeChanged,
@@ -34,6 +36,7 @@ import { executionContext } from "@/lib/modules/iee/executor/context";
 import { getEventTemplatesByKeys } from "@/lib/modules/iee/repository";
 
 import { AdminError } from "./errors";
+import { lighthouseSnapshot } from "./lighthouse";
 
 async function requireStaff(): Promise<NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>> {
   const user = await getCurrentUser();
@@ -94,6 +97,7 @@ export async function createSeason(input: unknown): Promise<string> {
   slug = await ensureUniqueSlug(slug);
 
   const parsed = createSeasonSchema.parse({ ...raw, title, slug });
+  if (parsed.config) await validateExpedition(parsed.config);
   const created = await db.transaction(async (tx) => {
     const source = parsed.cloneBoardFromSeasonId
       ? await tx.query.seasons.findFirst({ where: eq(seasons.id, parsed.cloneBoardFromSeasonId) })
@@ -153,39 +157,56 @@ export async function changeSeasonStatus(
   newStatus: "draft" | "active" | "paused" | "finished" | "archived",
 ): Promise<void> {
   const actor = await requireStaff();
-  const season = await getSeasonById(seasonId);
-  if (!season) {
-    log.debug("season.status_change.season_not_found", { actorId: actor.id, seasonId });
-    throw new AdminError("adminSeasonNotFound");
-  }
-  if (!statusTransitions[season.status]!.includes(newStatus)) {
-    log.debug("season.status_change.invalid_transition", { actorId: actor.id, seasonId, from: season.status, to: newStatus });
-    throw new AdminError("adminInvalidTransition", { from: season.status, to: newStatus });
-  }
-  if (newStatus === "active") {
-    const activeRow = await db.select({ id: seasons.id, title: seasons.title }).from(seasons).where(and(eq(seasons.status, "active"), ne(seasons.id, seasonId))).limit(1);
-    if (activeRow[0]) {
-      log.debug("season.status_change.active_blocked", { actorId: actor.id, seasonId, activeSeasonId: activeRow[0].id });
-      throw new AdminError("adminActiveSeasonExists", { title: activeRow[0].title });
+  const afterCommit: Array<() => Promise<void>> = [];
+  const launched = await db.transaction(async (tx) => {
+    // Serialize transitions so two staff requests cannot both start the same draft.
+    const [season] = await tx.select().from(seasons).where(eq(seasons.id, seasonId)).for("update");
+    if (!season) {
+      log.debug("season.status_change.season_not_found", { actorId: actor.id, seasonId });
+      throw new AdminError("adminSeasonNotFound");
     }
-  }
-  await db.transaction(async (tx) => {
-    const patch: Record<string, unknown> = { status: newStatus };
-    if (newStatus === "active") patch.startedAt = new Date();
-    if (newStatus === "finished") patch.finishedAt = new Date();
-    await tx.update(seasons).set(patch).where(eq(seasons.id, seasonId));
+    if (!statusTransitions[season.status]!.includes(newStatus)) {
+      log.debug("season.status_change.invalid_transition", { actorId: actor.id, seasonId, from: season.status, to: newStatus });
+      throw new AdminError("adminInvalidTransition", { from: season.status, to: newStatus });
+    }
     if (newStatus === "active") {
-      await tx.update(seasonPlayers).set({ position: 0, balancePoints: 0, streakPass: 0, streakDrop: 0 }).where(eq(seasonPlayers.seasonId, seasonId));
+      const [active] = await tx.select({ id: seasons.id, title: seasons.title }).from(seasons).where(and(eq(seasons.status, "active"), ne(seasons.id, seasonId))).limit(1);
+      if (active) {
+        log.debug("season.status_change.active_blocked", { actorId: actor.id, seasonId, activeSeasonId: active.id });
+        throw new AdminError("adminActiveSeasonExists", { title: active.title });
+      }
     }
+    const starting = season.status === "draft" && newStatus === "active";
+    await tx.update(seasons).set({
+      status: newStatus,
+      ...(starting && { startedAt: new Date() }),
+      ...(newStatus === "finished" && { finishedAt: new Date() }),
+    }).where(eq(seasons.id, seasonId));
+    await logAdminAction({
+      actorId: actor.id,
+      actionType: `season_status_${newStatus}`,
+      targetType: "season",
+      targetId: seasonId,
+      payload: { from: season.status, to: newStatus },
+    }, { tx, afterCommit });
+    if (!starting) return null;
+
+    const parsed = SeasonConfigSchema.safeParse(season.config);
+    const config = parsed.success ? parsed.data : DEFAULT_SEASON_CONFIG;
+    await tx.update(seasonPlayers).set({
+      position: 0, balancePoints: config.points.startingBalance, streakPass: 0, streakDrop: 0,
+    }).where(eq(seasonPlayers.seasonId, seasonId));
+    const payload = await lighthouseSnapshot(tx, seasonId, config);
+    await logEvent({ seasonId, eventType: "season_started", payload }, { tx, afterCommit });
+    return season;
   });
-  await logAdminAction({ actorId: actor.id, actionType: `season_status_${newStatus}`, targetType: "season", targetId: seasonId });
-  if (newStatus === "active") {
+  for (const announce of afterCommit) await announce();
+  if (launched) {
     log.info("season.started", { actorId: actor.id, seasonId });
-    await logEvent({ seasonId, eventType: "season_started", payload: {} });
     await notifySeasonParticipants(seasonId, "season_started", {
       seasonId,
-      seasonSlug: season.slug,
-      seasonTitle: season.title,
+      seasonSlug: launched.slug,
+      seasonTitle: launched.title,
     }).catch((error) => log.error("notifications.season_started.failed", { seasonId, err: error instanceof Error ? error : undefined }));
   }
   log.info("season.status_change.persisted", { actorId: actor.id, seasonId, newStatus });
@@ -206,6 +227,7 @@ export async function resetSeason(seasonId: string): Promise<void> {
   const parsed = SeasonConfigSchema.safeParse(season.config);
   const cfg = parsed.success ? parsed.data : (await import("@/lib/engine")).DEFAULT_SEASON_CONFIG;
   const startingBalance = cfg.points.startingBalance ?? 0;
+  const afterCommit: Array<() => Promise<void>> = [];
 
   await db.transaction(async (tx) => {
     // IEE runtime state: participants are UPDATEd rather than deleted below, so
@@ -229,11 +251,22 @@ export async function resetSeason(seasonId: string): Promise<void> {
       await tx.delete(eventLog).where(eq(eventLog.seasonId, seasonId));
     }
     await tx.update(seasons).set({ status: "active", startedAt: new Date(), finishedAt: null }).where(eq(seasons.id, seasonId));
+    const snapshot = await lighthouseSnapshot(tx, seasonId, cfg);
+    await logAdminAction({ actorId: actor.id, actionType: "season_reset", targetType: "season", targetId: seasonId }, { tx, afterCommit });
+    await logEvent({ seasonId, eventType: "season_reset", payload: { by: actor.id, ...snapshot } }, { tx, afterCommit });
   });
-
-  await logAdminAction({ actorId: actor.id, actionType: "season_reset", targetType: "season", targetId: seasonId });
-  await logEvent({ seasonId, eventType: "season_reset", payload: { by: actor.id } });
+  for (const announce of afterCommit) await announce();
   log.info("season.reset.persisted", { actorId: actor.id, seasonId });
+}
+
+/** A retired assignment keeps its snapshot. Only new reservations must still be offered. */
+async function validateExpedition(config: SeasonConfig, previous?: SeasonConfig) {
+  if (expeditionConflict(config)) throw new AdminError("adminExpeditionPool");
+  const reserved = previous ? expeditionKeys(previous) : [];
+  const added = expeditionKeys(config).filter((key) => !reserved.includes(key));
+  if (added.length && (await getEventTemplatesByKeys(added)).length !== added.length) {
+    throw new AdminError("adminExpeditionPool");
+  }
 }
 
 /** Keys the season's challenges hand out — its catalog must play them (spec §4.2). */
@@ -278,7 +311,7 @@ export async function updateSeasonSettings(input: {
       .select({ status: seasons.status, config: seasons.config })
       .from(seasons)
       .where(eq(seasons.id, input.seasonId))
-      .limit(1);
+      .limit(1).for("update");
 
     const previous = before && SeasonConfigSchema.safeParse(before.config);
     if (previous?.success) {
@@ -288,7 +321,14 @@ export async function updateSeasonSettings(input: {
         ...(themeOmitted && { visualTheme: old.board.visualTheme }),
         ...(routeOmitted && old.board.route && { route: old.board.route }),
       }, ...(ieeOmitted && { iee: old.iee }) };
+      if (before.status !== "draft" && chapterLayoutChanged(old, config)) {
+        throw new AdminError("adminChaptersLocked");
+      }
+      if (before.status !== "draft" && expeditionChanged(old, config)) {
+        throw new AdminError("adminExpeditionLocked");
+      }
     }
+    await validateExpedition(config, previous?.success ? previous.data : undefined);
 
     await tx.update(seasons).set({ config, ...(input.rulesMd !== undefined ? { rulesMd: input.rulesMd } : {}) }).where(eq(seasons.id, input.seasonId));
 
@@ -296,7 +336,7 @@ export async function updateSeasonSettings(input: {
       input.catalog === undefined
         ? null
         : await saveSeasonCatalog(tx, input.seasonId, input.catalog, {
-            requiredSlugs: await rewardSlugs(config.iee.events),
+            requiredSlugs: await rewardSlugs([...config.iee.events, ...expeditionKeys(config)]),
           });
 
     const [existingBoard] = await tx.select().from(boards).where(eq(boards.seasonId, input.seasonId)).limit(1);
@@ -308,11 +348,12 @@ export async function updateSeasonSettings(input: {
     let autoRegenerate = false;
     if (before?.status === "draft") {
       const prevBoard = previous?.success ? previous.data.board : null;
-      const presentationChanged = prevBoard && (prevBoard.visualTheme !== config.board.visualTheme ||
-        JSON.stringify(prevBoard.route) !== JSON.stringify(config.board.route));
+      const preserveLayout = prevBoard && (prevBoard.visualTheme !== config.board.visualTheme ||
+        JSON.stringify(prevBoard.route) !== JSON.stringify(config.board.route) ||
+        !!prevBoard.bypasses !== !!config.board.bypasses);
       if (boardShapeChanged(prevBoard, config.board)) {
         autoRegenerate = true;
-      } else if (boardId && !presentationChanged) {
+      } else if (boardId && !preserveLayout) {
         const rows = await tx.select({ cellType: boardCells.cellType }).from(boardCells).where(eq(boardCells.boardId, boardId));
         autoRegenerate = !boardMatchesConfig(config, rows.map((r) => r.cellType));
       } else if (!boardId) {

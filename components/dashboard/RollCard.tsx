@@ -1,7 +1,6 @@
 "use client";
 
 import { useActionState, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
 import {
   ArrowPathIcon,
   BoltIcon,
@@ -10,11 +9,20 @@ import {
   ClockIcon,
   ExclamationTriangleIcon,
   StarIcon,
+  WrenchScrewdriverIcon,
   XCircleIcon,
 } from "@heroicons/react/24/outline";
 import { StarIcon as StarSolid } from "@heroicons/react/24/solid";
 
+import styles from "./GameStage.module.css";
+import { Switch } from "@/components/ui/Switch";
+import { Textarea } from "@/components/ui/Textarea";
+import { canStopAt } from "@/lib/engine/board/tactical-stops";
+import type { Bypass } from "@/lib/engine/board/bypass";
+import { BypassPreview } from "@/components/board/field/BypassPreview";
 import { TurnFeedbackContext, useTurnFeedbackAction } from "./turn-feedback";
+import { GameCompany } from "./GameCompany";
+import type { GamePeer } from "@/lib/modules/player/repository/game-tips";
 import { InlineGameCarousel, GameRollReveal } from "@/components/dashboard/GameRollCarousel";
 import { GameDetailsModal, toGameDetails } from "@/components/game/GameDetailsModal";
 import { GameCategoryChips } from "@/components/game/GameCategoryChips";
@@ -54,6 +62,7 @@ export interface PendingRerollView {
   id: string;
   reason: string;
   requestedAt: string;
+  technical?: boolean;
 }
 export interface PendingCompletionView {
   id: string;
@@ -66,11 +75,13 @@ export interface PendingCompletionView {
 type PreviewGame = { title: string; coverUrl: string | null; platform: string | null };
 
 interface RollCardProps {
+  bypass?: Bypass;
+  tacticalStops?: { available: number; position: number; finish: number };
   seasonPlayerId: string;
   openRoll: OpenRollView | null;
   pendingReroll: PendingRerollView | null;
   pendingCompletion: PendingCompletionView | null;
-  rerollsUsed: number;
+  rerollAvailability: "allowed" | "disabled" | "spent";
   /**
    * Whether a reroll waits for a judge (`rerolls.requireApproval`). Decides what
    * the reroll shows: nothing moves either way, but an instant reroll swaps the
@@ -82,7 +93,8 @@ interface RollCardProps {
    * yet. Approval grants the reroll; pressing Reroll performs it — the new game
    * is drawn then, not at the judge's click.
    */
-  rerollApproved: boolean;
+  rerollApproved: boolean | "technical";
+  technicalReplacements?: boolean;
   lastDice: number[] | null;
   catalogGames?: PreviewGame[];
   /**
@@ -95,6 +107,10 @@ interface RollCardProps {
    * no roll to make until they take one in the panel above.
    */
   choosing?: boolean;
+  /** The initial draw may start a timed challenge before the game is chosen. */
+  openingChallenge?: boolean;
+  opener?: { title: string; hours: number | null };
+  peers?: readonly GamePeer[];
   /** What the game in flight must be passed with (wave C, IEE spec §6.17). */
   conditions?: readonly RollConditionItem[];
 }
@@ -127,31 +143,68 @@ function ModalHeader({ title, subtitle }: { title: string; subtitle?: string | n
 
 type CarouselPhase = "idle" | "spinning" | "decelerating" | "revealed";
 
+/** Both choices are optional and expire when the dialog or the offered route changes. */
+function PassPlan({ target, bypass, pending }: { target: number | null; bypass?: Bypass; pending: boolean }) {
+  const { t } = useI18n();
+  const [choice, setChoice] = useState<"main" | "stop" | "bypass">("main");
+  return (
+    <div className="flex flex-col gap-2">
+      {bypass && <div className="space-y-2 border border-sky-300/40 bg-sky-950/30 p-3">
+        <BypassPreview lane={bypass} />
+        <Switch checked={choice === "bypass"} disabled={pending}
+          onChange={(v) => setChoice(v ? "bypass" : "main")} label={t.board.bypass.choose} />
+        {choice === "bypass" && <input type="hidden" name="bypass" value={bypass.key} />}
+      </div>}
+      {target !== null && <div className="border border-amber/40 bg-amber/5 p-3">
+        <Switch checked={choice === "stop"} disabled={pending}
+          onChange={(v) => setChoice(v ? "stop" : "main")} label={format(t.iee.stops.confirm, { position: target })} />
+        <p className="mt-2 text-sm leading-snug text-zinc-300">{t.iee.stops.cost}</p>
+        {choice === "stop" && <input type="hidden" name="stopAt" value={target} />}
+      </div>}
+      {target !== null && bypass && <p className="text-sm text-dim">{t.board.bypass.exclusive}</p>}
+    </div>
+  );
+}
+
 export default function RollCard({
+  bypass,
+  tacticalStops,
   seasonPlayerId,
   openRoll,
   pendingReroll,
   pendingCompletion,
-  rerollsUsed,
+  rerollAvailability,
   rerollNeedsApproval,
-  rerollApproved,
+  rerollApproved: approved,
+  technicalReplacements = false,
   lastDice,
   catalogGames = [],
   reacting = false,
   choosing = false,
+  openingChallenge = false,
+  opener,
+  peers = [],
   conditions = NO_CONDITIONS,
 }: RollCardProps) {
   const { t } = useI18n();
   const d = t.core.dashboard;
+  const technical = d.technical;
   const [rollState, rollFormAction, rollPending] = useActionState(rollAction, initialState);
   const resolveWithFeedback = useTurnFeedbackAction(resolveAction);
-  const confirmedTurnId = useContext(TurnFeedbackContext)?.confirmedTurnId;
+  const { confirmedTurnId, goal } = useContext(TurnFeedbackContext) ?? {};
+  const stopTarget = tacticalStops?.available && canStopAt(goal, tacticalStops.position, tacticalStops.finish)
+    ? goal : null;
   const [resolveState, resolveFormAction, resolvePending] = useActionState(resolveWithFeedback, initialState);
   const [rerollState, rerollFormAction, rerollPending] = useActionState(resolveAction, initialState);
+  // A technical request always waits for a judge, even when normal rerolls are instant.
+  const [requestState, requestTechnical, requestPending] = useActionState(resolveAction, initialState);
+  const [technicalReason, setTechnicalReason] = useState("");
   useActionToast(rollState);
   useActionToast(resolveState);
   useActionToast(rerollState);
-  const [modal, setModal] = useState<"drop" | "pass" | "reroll" | "details" | null>(null);
+  const [modal, setModal] = useState<"drop" | "pass" | "reroll" | "technical" | "details" | null>(null);
+  // Modal keeps its children through the exit animation, even on a quick reopen.
+  const [passDialog, setPassDialog] = useState(0);
   const [now, setNow] = useState<number | null>(null);
 
   const [carouselPhase, setCarouselPhase] = useState<CarouselPhase>("idle");
@@ -166,16 +219,15 @@ export default function RollCard({
     return () => window.clearInterval(id);
   }, []);
 
-  // keep carouselGames in sync when not rolling
-  useEffect(() => {
-    if (carouselPhase === "idle") setCarouselGames(catalogGames);
-  }, [catalogGames, carouselPhase]);
-
   const handleDecelerateEnd = useCallback(() => setCarouselPhase("revealed"), []);
 
   // start spinning when rollPending becomes true — or when an instant reroll
   // is on its way, which also hands the player a new game
   // Instant: the season needs no approval, or a judge has already given it.
+  const freeSwap = approved === "technical" && technicalReplacements;
+  const technicalDisabled = approved === "technical" && !technicalReplacements;
+  const rerollLocked = approved === "technical" ? technicalDisabled : rerollAvailability !== "allowed";
+  const rerollApproved = !!approved && !rerollLocked;
   const rerollIsInstant = !rerollNeedsApproval || rerollApproved;
   const instantRerollPending = rerollPending && rerollIsInstant;
   const rerollFromId = useRef<string | null>(null);
@@ -217,7 +269,7 @@ export default function RollCard({
     const newId = openRoll?.id ?? null;
     // new roll created
     if (newId && newId !== prevId && carouselPhase === "spinning") {
-      let pool = catalogGames.length ? [...catalogGames] : [];
+      const pool = catalogGames.slice(0, 14);
       let idx = -1;
       if (openRoll?.game) {
         idx = pool.findIndex((g) => g.title === openRoll.game!.title);
@@ -230,7 +282,7 @@ export default function RollCard({
             platform: openRoll.game.platform,
           });
           idx = insertAt;
-          if (pool.length > 14) pool = pool.slice(0, 14);
+          if (pool.length > 14) pool.pop();
         }
       } else {
         idx = 0;
@@ -292,24 +344,53 @@ export default function RollCard({
     prevRerollPending.current = rerollPending;
   }, [rerollPending, rerollState.error]);
 
-  const busy = rollPending || resolvePending || rerollPending;
-  const rerollLocked = rerollsUsed >= 1 && !rerollApproved;
+  const prevRequestPending = useRef(false);
+  useEffect(() => {
+    if (prevRequestPending.current && !requestPending && !requestState.error) {
+      setModal(null);
+      setTechnicalReason("");
+    }
+    prevRequestPending.current = requestPending;
+  }, [requestPending, requestState.error]);
+
+  const busy = rollPending || resolvePending || rerollPending || requestPending;
   const error = openRoll ? resolveState.error : rollState.error;
   const showPendingBanner = !!pendingReroll && !!openRoll;
   const showCompletionPending = !!pendingCompletion && !!openRoll;
   const showReacting = reacting && !!openRoll;
   const showCarousel = carouselPhase === "spinning" || carouselPhase === "decelerating";
-  const showReveal = carouselPhase === "revealed" && !!openRoll?.game;
+  const locked = busy || showPendingBanner || showCompletionPending || showReacting;
+  const game = openRoll?.game;
   const showIdle = !openRoll && carouselPhase === "idle";
+  const canRequestTechnical = !!openRoll && technicalReplacements && !approved &&
+    !showPendingBanner && !showCompletionPending && !showReacting && !showCarousel;
+  const pendingLabel = pendingReroll?.technical ? technical.pending : d.rerollPending;
+  const rerollLabel = showPendingBanner ? pendingLabel : showCompletionPending ? d.pendingLabel
+    : freeSwap ? technical.replace : rerollApproved ? d.rerollApprovedButton : d.rerollButton;
+  const rerollTitle = technicalDisabled ? technical.unavailable : freeSwap ? technical.cost
+    : rerollAvailability === "disabled" ? d.rerollDisabledTitle : rerollLocked ? d.rerollLockedTitle
+    : rerollApproved ? d.rerollApprovedHint : rerollLabel;
+  const rerollButton = (
+    <button
+      type="button"
+      className={`hud-btn inline-flex min-h-11 items-center justify-center gap-1.5 ${rerollApproved ? "hud-btn-primary" : ""}`}
+      disabled={locked || rerollLocked}
+      title={rerollTitle}
+      onClick={() => setModal("reroll")}
+    >
+      <ArrowPathIcon className="size-4 shrink-0" aria-hidden />
+      {rerollLabel}
+    </button>
+  );
 
   return (
-    <section className="hud-card overflow-hidden p-0">
-      <div className="flex flex-wrap items-center gap-3 border-b border-[#3d3d34] bg-raised/40 px-4 py-3">
+    <section className={`hud-card overflow-hidden p-0 ${styles.stage}`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[#3d3d34] bg-raised/40 px-3 py-2 sm:px-4 sm:py-3">
         <span className="relative inline-flex size-2.5 items-center justify-center" aria-hidden>
           <span className="absolute inline-flex size-2.5 animate-ping bg-amber opacity-40 [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]" />
           <span className="relative inline-block size-2 bg-amber [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]" />
         </span>
-        <h2 className="font-display text-sm uppercase tracking-widest text-amber">{d.currentGame}</h2>
+        <h2 className="font-display text-sm uppercase tracking-wide text-amber">{d.currentGame}</h2>
         {openRoll && now ? (
           <span className="ml-auto inline-flex items-center gap-1.5 font-mono text-[11px] tracking-wide text-dim">
             <ClockIcon className="size-3.5" aria-hidden />
@@ -320,30 +401,31 @@ export default function RollCard({
         )}
       </div>
 
-      <div className="p-4 sm:p-5">
+      <div className="p-3 sm:p-4">
         {showPendingBanner ? (
           <div className="mb-4 border border-amber/50 bg-amber/10 p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
             <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-amber">
               <ExclamationTriangleIcon className="size-4" aria-hidden />
-              {d.rerollPending} · {d.awaitingModeration}
+              {pendingReroll?.technical ? technical.label : d.rerollPending} · {d.awaitingModeration}
             </div>
-            <p className="mt-2 border-l-2 border-amber/40 pl-2 text-sm leading-snug">{pendingReroll!.reason}</p>
+            {!pendingReroll!.technical && <p className="mt-2 border-l-2 border-amber/40 pl-2 text-sm leading-snug">{pendingReroll!.reason}</p>}
             <p className="mt-2 flex items-center gap-1.5 font-mono text-xs text-dim">
               <ClockIcon className="size-3.5" aria-hidden />
-              {now ? formatDuration(now - new Date(pendingReroll!.requestedAt).getTime()) + " ago" : ""}
+              {now ? format(d.timeAgo, { time: formatDuration(now - new Date(pendingReroll!.requestedAt).getTime()) }) : ""}
             </p>
-            <p className="mt-1 font-mono text-[11px] leading-snug text-dim">{d.rerollPendingHint}</p>
+            <p className="mt-1 text-base leading-snug text-zinc-300">{pendingReroll!.technical ? technical.pendingHint : d.rerollPendingHint}</p>
           </div>
         ) : null}
         {rerollApproved && openRoll ? (
           <div className="mb-4 border border-military/50 bg-military/10 p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
             <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-military">
               <CheckCircleIcon className="size-4" aria-hidden />
-              {d.rerollApprovedBanner}
+              {freeSwap ? technical.approved : d.rerollApprovedBanner}
             </div>
-            <p className="mt-1 text-sm leading-snug text-zinc-300">{d.rerollApprovedHint}</p>
+            <p className="mt-1 text-base leading-snug text-zinc-300">{freeSwap ? technical.cost : d.rerollApprovedHint}</p>
           </div>
         ) : null}
+        {technicalDisabled && openRoll && <p className="mb-4 border-l-2 border-amber pl-3 text-base">{technical.unavailable}</p>}
         {showCompletionPending ? (
           <div className="mb-4 border border-emerald-500/50 bg-emerald-500/10 p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
             <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-emerald-400">
@@ -379,167 +461,76 @@ export default function RollCard({
               targetIndex={targetIdx}
               onDecelerateEnd={handleDecelerateEnd}
             />
-            <p className="text-center font-mono text-xs tracking-wide text-dim">
-              {carouselPhase === "spinning" ? "Shuffling the catalog at high speed…" : "Braking — locking target…"}
-            </p>
-          </div>
-        ) : showReveal && openRoll?.game ? (
-          <div className="flex flex-col gap-4">
-            <GameRollReveal game={openRoll.game} />
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className="hud-btn inline-flex items-center gap-1.5" onClick={() => setModal("details")}>
-                <BookOpenIcon className="size-4" aria-hidden /> {t.core.gameInfo.details}
-              </button>
-              <button type="button" className="hud-btn hud-btn-primary inline-flex items-center gap-1.5" disabled={busy || showPendingBanner || showCompletionPending || showReacting} onClick={() => setModal("pass")}>
-                <CheckCircleIcon className="size-4" aria-hidden />
-                {d.passedButton}
-              </button>
-              <button type="button" className="hud-btn hud-btn-danger inline-flex items-center gap-1.5" disabled={busy || showPendingBanner || showCompletionPending || showReacting} onClick={() => setModal("drop")}>
-                <XCircleIcon className="size-4" aria-hidden />
-                {d.dropButton}
-              </button>
-              <button
-                type="button"
-                className="hud-btn inline-flex items-center gap-1.5"
-                disabled={busy || rerollLocked || showPendingBanner || showCompletionPending || showReacting}
-                title={rerollLocked ? d.rerollLockedTitle : showPendingBanner ? d.rerollPending : showCompletionPending ? d.completionPendingLabel : rerollApproved ? d.rerollApprovedHint : d.rerollButton}
-                onClick={() => setModal("reroll")}
-              >
-                <ArrowPathIcon className="size-4" aria-hidden />
-                {showPendingBanner ? d.rerollPending : showCompletionPending ? d.pendingLabel : rerollApproved ? d.rerollApprovedButton : d.rerollButton}
-              </button>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <p className="text-center text-base text-zinc-300" role="status">{carouselPhase === "spinning" ? d.rolling : d.gameReady}</p>
+              {carouselPhase === "decelerating" && (
+                <button type="button" className="hud-btn min-h-11" onClick={handleDecelerateEnd}>{d.skipReveal}</button>
+              )}
             </div>
           </div>
         ) : openRoll ? (
-          <>
-            <motion.div
-              key={openRoll.id}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-              className="flex flex-col gap-5 sm:flex-row sm:items-start"
-            >
-              <div className="shrink-0">
-                {openRoll.game?.coverUrl ? (
-                  <motion.img
-                    initial={{ scale: 0.96, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    transition={{ type: "spring", stiffness: 260, damping: 22 }}
-                    src={openRoll.game.coverUrl}
-                    alt={format(d.coverAlt, { title: openRoll.game.title })}
-                    className="h-44 w-full max-w-[200px] border border-[#3d3d34] object-cover shadow-[0_4px_16px_rgba(0,0,0,0.4)] [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] sm:h-52 sm:w-[200px]"
-                  />
-                ) : (
-                  <div className="flex h-44 w-full max-w-[200px] flex-col items-center justify-center gap-2 border border-dashed border-danger/30 bg-danger/5 p-4 text-center [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] sm:h-52 sm:w-[200px]">
-                    <ExclamationTriangleIcon className="size-8 text-danger/60" aria-hidden />
-                    <span className="font-mono text-xs uppercase tracking-widest text-danger">NO ENTRY</span>
-                  </div>
-                )}
+          game ? (
+            <>
+              <GameRollReveal key={openRoll.id} game={game} fresh={carouselPhase === "revealed"}>
+                <RollConditions conditions={conditions} />
+                <div className={styles.metadata}>
+                  <GameMetaBadges game={game} />
+                  <GameCategoryChips genres={game.genres} tags={game.tags} limit={2} className="mt-2" />
+                  <p className="mt-2 line-clamp-3 text-base leading-snug text-zinc-300">{game.description || d.rollHint}</p>
+                </div>
+              </GameRollReveal>
+              <div className={styles.actions}>
+                <button type="button" className="hud-btn hud-btn-primary" onClick={() => setModal("details")}>
+                  <BookOpenIcon aria-hidden />{t.core.gameInfo.details}
+                </button>
+                <button type="button" className="hud-btn" disabled={locked} onClick={() => {
+                  setPassDialog((n) => n + 1);
+                  setModal("pass");
+                }}>
+                  <CheckCircleIcon className="text-emerald-400" aria-hidden />{d.passedButton}
+                </button>
+                <button type="button" className="hud-btn" disabled={locked} onClick={() => setModal("drop")}>
+                  <XCircleIcon className="text-red-400" aria-hidden />{d.dropButton}
+                </button>
+                {rerollButton}
               </div>
-
-              <div className="min-w-0 flex-1">
-                {openRoll.game ? (
-                  <>
-                    <p className="font-display text-2xl uppercase leading-tight tracking-wide sm:text-[1.7rem]">{openRoll.game.title}</p>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      {openRoll.game.platform ? (
-                        <span className="border border-dim/30 bg-background/60 px-2 py-0.5 font-mono text-xs uppercase tracking-widest text-dim [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                          {openRoll.game.platform}
-                        </span>
-                      ) : null}
-                      <span className="inline-flex items-center gap-1 border border-amber/30 bg-amber/10 px-2 py-0.5 font-mono text-[11px] uppercase tracking-widest text-amber [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                        <BoltIcon className="size-3.5" aria-hidden /> IN RUN
-                      </span>
-                    </div>
-                    <GameMetaBadges game={openRoll.game} />
-                    <GameCategoryChips genres={openRoll.game.genres} tags={openRoll.game.tags} className="mt-2" />
-                    <RollConditions conditions={conditions} />
-                    {openRoll.game.description ? (
-                      <p className="mt-3 line-clamp-3 max-w-prose text-sm leading-relaxed text-zinc-300">
-                        {openRoll.game.description}
-                      </p>
-                    ) : (
-                      <p className="mt-3 max-w-prose font-mono text-xs leading-relaxed text-dim">{d.rollHint}</p>
-                    )}
-                  </>
-                ) : (
-                  <div className="border border-danger/30 bg-danger/10 p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-                    <p className="flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-widest text-danger">
-                      <ExclamationTriangleIcon className="size-4" aria-hidden /> {d.missingCatalogEntry}
-                    </p>
-                    <p className="mt-2 font-mono text-xs leading-relaxed text-dim">
-                      {d.missingCatalogHint}
-                    </p>
-                  </div>
-                )}
+              <GameCompany key={`company-${openRoll.id}`} title={game.title} peers={peers} />
+            </>
+          ) : (
+            <div className="border border-danger/30 bg-danger/5 p-4">
+              <span className="font-mono text-xs text-dim">NO ENTRY</span>
+              <p className="flex items-center gap-1.5 text-lg text-red-400"><ExclamationTriangleIcon className="size-5" aria-hidden />{d.missingCatalogEntry}</p>
+              {!canRequestTechnical && !freeSwap && !pendingReroll?.technical && <p className="mt-2 text-base">{d.missingCatalogHint}</p>}
+              <div className="mt-3 flex flex-wrap gap-2">
+                {freeSwap && rerollButton}
+                <button type="button" className="hud-btn hud-btn-danger min-h-11" disabled={locked} onClick={() => setModal("drop")}>{d.resetRoll}</button>
               </div>
-            </motion.div>
-
-            {openRoll.game ? (
-              <div className="mt-5 flex flex-wrap gap-2">
-                <button type="button" className="hud-btn inline-flex items-center gap-1.5" onClick={() => setModal("details")}>
-                  <BookOpenIcon className="size-4" aria-hidden /> {t.core.gameInfo.details}
-                </button>
-                <button type="button" className="hud-btn hud-btn-primary inline-flex items-center gap-1.5" disabled={busy || showPendingBanner || showCompletionPending || showReacting} onClick={() => setModal("pass")}>
-                  <CheckCircleIcon className="size-4" aria-hidden />
-                  {d.passedButton}
-                </button>
-                <button type="button" className="hud-btn hud-btn-danger inline-flex items-center gap-1.5" disabled={busy || showPendingBanner || showCompletionPending || showReacting} onClick={() => setModal("drop")}>
-                  <XCircleIcon className="size-4" aria-hidden />
-                  {d.dropButton}
-                </button>
-                <button
-                  type="button"
-                  className="hud-btn inline-flex items-center gap-1.5"
-                  disabled={busy || rerollLocked || showPendingBanner || showCompletionPending || showReacting}
-                  title={rerollLocked ? d.rerollLockedTitle : showPendingBanner ? d.rerollPending : showCompletionPending ? d.completionPendingLabel : rerollApproved ? d.rerollApprovedHint : d.rerollButton}
-                  onClick={() => setModal("reroll")}
-                >
-                  <ArrowPathIcon className="size-4" aria-hidden />
-                  {showPendingBanner ? d.rerollPending : showCompletionPending ? d.pendingLabel : rerollApproved ? d.rerollApprovedButton : d.rerollButton}
-                </button>
-              </div>
-            ) : (
-              <div className="mt-5 flex flex-wrap gap-2">
-                <button type="button" className="hud-btn hud-btn-danger inline-flex items-center gap-1.5" disabled={busy} onClick={() => setModal("drop")}>
-                  <XCircleIcon className="size-4" aria-hidden /> {d.resetRoll}
-                </button>
-              </div>
-            )}
-          </>
-        ) : showIdle ? (
-          <div className="flex flex-col gap-4">
-            <div className="border border-dashed border-amber/20 bg-amber/[0.04] p-4 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] sm:p-5">
-              <p className="flex items-center gap-2 font-display text-lg uppercase tracking-wide">
-                <BoltIcon className="size-4 text-amber" aria-hidden /> {"// READY TO ROLL"}
-              </p>
-              <p className="mt-1 max-w-prose font-mono text-xs leading-relaxed text-dim">{d.rollHint}</p>
-              {/* While a choice of games waits, the roll is the game taken there — not this button (wave C, §7.12). */}
-              {!choosing && (
-                <p className="mt-3 inline-flex items-center gap-1.5 border border-amber/30 bg-amber/10 px-2 py-1 font-mono text-xs tracking-wide text-amber [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                  <span className="size-1.5 bg-amber [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]" aria-hidden />
-                  {d.noCurrentGame}
-                </p>
-              )}
             </div>
-
-            <form action={rollFormAction} className="flex flex-col gap-3">
-              <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
-              <motion.button
-                type="submit"
-                className="hud-btn hud-btn-primary inline-flex items-center justify-center gap-2 self-start px-7 py-3 text-sm"
-                disabled={busy || choosing}
-                whileHover={{ scale: busy || choosing ? 1 : 1.015 }}
-                whileTap={{ scale: 0.98 }}
-              >
-                <motion.span animate={busy ? { rotate: 360 } : { rotate: 0 }} transition={busy ? { duration: 0.9, repeat: Infinity, ease: "linear" } : {}}>
-                  <BoltIcon className="size-4" aria-hidden />
-                </motion.span>
-                {rollPending ? d.rolling : d.rollButton}
-              </motion.button>
-              <span className={`font-mono text-[11px] tracking-wide ${choosing ? "text-amber" : "text-dim"}`}>{choosing ? d.choosingHint : d.shuffleLockHint}</span>
-            </form>
-          </div>
+          )
+        ) : showIdle ? (
+          <form action={rollFormAction} className={styles.draw}>
+            <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
+            {!choosing && (
+              <>
+                <div className={styles.deck} aria-hidden><span><BoltIcon className="size-9" /></span></div>
+                <span className="font-mono text-[11px] tracking-widest text-amber">{"// READY TO ROLL"}</span>
+                <p className="font-display text-xl uppercase leading-tight tracking-wide">{d.noCurrentGame}</p>
+                {openingChallenge && (
+                  <p className="max-w-md text-base leading-snug text-amber [overflow-wrap:anywhere]">
+                    {opener ? <>
+                      {format(d.company.opening, { title: opener.title })}
+                      <span className="block text-zinc-300">{opener.hours === null ? d.company.untimed
+                        : format(d.company.timed, { hours: opener.hours })}</span>
+                    </> : t.rules.ieeFirstRoll}
+                  </p>
+                )}
+              </>
+            )}
+            <button type="submit" className="hud-btn hud-btn-primary inline-flex min-h-12 items-center justify-center gap-2 px-7 text-base" disabled={busy || choosing}>
+              <BoltIcon className="size-5" aria-hidden />{rollPending ? d.rolling : d.rollButton}
+            </button>
+            <span className={`max-w-md text-base leading-snug ${choosing ? "text-amber" : "text-zinc-300"}`}>{choosing ? d.choosingHint : d.shuffleLockHint}</span>
+          </form>
         ) : null}
 
         {error ? (
@@ -552,43 +543,40 @@ export default function RollCard({
           </div>
         ) : null}
 
-        {(lastDice?.length ?? 0) > 0 ? (
-          <div className="mt-5 overflow-hidden border border-amber/20 bg-[#0f0f0e] [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-            <div className="flex items-center justify-between gap-2 border-b border-amber/20 bg-amber/10 px-3 py-2">
-              <span className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-widest text-amber">
-                <StarIcon className="size-3.5 text-amber" aria-hidden />
-                {d.lastRoll}
-              </span>
-              <span className="font-mono text-[10px] tracking-widest text-dim">
-                {lastDice!.join(" + ")} = {lastDice!.reduce((a, b) => a + b, 0)}
-              </span>
-            </div>
-            <div className="relative p-4">
-              <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(to_bottom,transparent_0_3px,rgba(0,0,0,0.12)_3px_4px)] opacity-40" aria-hidden />
-              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_60%,rgba(0,0,0,0.35)_100%)]" aria-hidden />
-              <div className="relative flex flex-wrap items-center gap-3">
-                {lastDice!.map((v, i) => (
-                  <span
-                    key={`${i}-${v}`}
-                    className="ammo-counter flex h-11 w-11 items-center justify-center border border-amber bg-amber/10 text-lg text-amber shadow-[0_0_8px_rgba(242,169,0,0.25)] [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]"
-                  >
-                    {v}
-                  </span>
-                ))}
-                <span className="ml-1 inline-flex items-center gap-1.5 border border-amber/30 bg-amber/10 px-2.5 py-1.5 font-mono text-xs text-amber [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                  <span className="text-[10px] uppercase tracking-widest text-dim">{d.totalLabel}</span>
-                  <span className="ammo-counter text-base leading-none">{lastDice!.reduce((a, b) => a + b, 0)}</span>
-                </span>
-              </div>
-              <p className="sr-only">{format(d.diceResult, { values: lastDice!.join(" + ") })}</p>
-            </div>
-            <div className="hazard-tape opacity-40" aria-hidden />
+        {canRequestTechnical && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-[#47473b] pt-3">
+            <p className="min-w-0 flex-1 basis-52 text-base leading-snug text-zinc-300">{technical.hint}</p>
+            <button type="button" className="hud-btn inline-flex min-h-11 items-center justify-center gap-2 text-sm"
+              disabled={busy} onClick={() => setModal("technical")}>
+              <WrenchScrewdriverIcon className="size-4 shrink-0 text-amber" aria-hidden />
+              {technical.label}
+            </button>
           </div>
-        ) : null}
+        )}
+        {tacticalStops && !showCompletionPending && !reacting && tacticalStops.position < tacticalStops.finish - 1 && (
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-l-2 border-amber pl-3 text-sm">
+            <span className="font-mono text-amber">{format(t.iee.stops.balance, { count: tacticalStops.available })}</span>
+            <span className="text-zinc-300">
+              {!tacticalStops.available ? t.iee.stops.earn : stopTarget === null
+                ? t.iee.stops.mark : format(t.iee.stops.ready, { position: stopTarget })}
+            </span>
+          </div>
+        )}
+        {lastDice && lastDice.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#47473b] pt-3">
+            <span className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-dim">
+              <StarIcon className="size-4" aria-hidden />{d.lastRoll}
+            </span>
+            <span className="ammo-counter text-base text-amber" aria-label={format(d.diceResult, { values: lastDice.join(" + ") })}>
+              {lastDice.join(" + ")}{lastDice.length > 1 ? ` = ${lastDice.reduce((a, b) => a + b, 0)}` : ""}
+            </span>
+          </div>
+        )}
       </div>
 
       <Modal open={modal === "drop" && !!openRoll} onClose={() => setModal(null)}>
         <ModalHeader title={d.dropModalTitle} subtitle={openRoll?.game?.title ?? null} />
+        <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>
         <form action={resolveFormAction} className="mt-4 flex flex-col gap-3">
           <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
           <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
@@ -610,10 +598,16 @@ export default function RollCard({
 
       <Modal open={modal === "pass" && !!openRoll} onClose={() => setModal(null)}>
         <ModalHeader title={d.passModalTitle} subtitle={openRoll?.game?.title ?? null} />
+        <RollConditions conditions={conditions} />
+        <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>
         <form action={resolveFormAction} className="mt-4 flex flex-col gap-3">
           <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
           <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
           <input type="hidden" name="outcome" value="passed" />
+          {modal === "pass" && (stopTarget !== null || bypass) && (
+            <PassPlan key={`${passDialog}-${openRoll?.id}-${stopTarget}-${bypass?.key}`}
+              target={stopTarget} bypass={bypass} pending={resolvePending} />
+          )}
           <label className="text-sm">
             <span className="font-mono text-xs uppercase tracking-widest text-dim">{d.passCommentLabel}</span>
             <textarea name="comment" rows={3} placeholder={d.passCommentPlaceholder} className="mt-1" disabled={resolvePending} />
@@ -635,8 +629,37 @@ export default function RollCard({
         </form>
       </Modal>
 
-      <Modal open={modal === "reroll" && !!openRoll} onClose={() => setModal(null)}>
-        <ModalHeader title={rerollIsInstant ? d.rerollModalTitleNow : d.rerollModalTitle} subtitle={openRoll?.game?.title ?? null} />
+      <Modal open={modal === "technical" && canRequestTechnical} onClose={() => { if (!requestPending) setModal(null); }}>
+        <ModalHeader title={technical.label} subtitle={game?.title} />
+        <p className="mt-3 border-l-2 border-amber pl-3 text-base leading-snug">{technical.cost}</p>
+        <form action={requestTechnical} className="mt-4 flex flex-col gap-3">
+          <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
+          <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
+          <input type="hidden" name="outcome" value="rerolled" />
+          <input type="hidden" name="technical" value="1" />
+          <label>
+            <span className="text-base">{technical.reason}</span>
+            <Textarea name="reason" required minLength={5} rows={3} placeholder={technical.placeholder}
+              className="mt-1" value={technicalReason} onChange={(event) => setTechnicalReason(event.target.value)}
+              disabled={requestPending} />
+          </label>
+          <p className="text-base leading-snug text-zinc-300">{technical.privacy}</p>
+          {requestState.error && <p role="alert" className="text-base text-danger">{requestState.error}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="hud-btn hud-btn-primary min-h-11"
+              disabled={requestPending || technicalReason.trim().length < 5}>
+              {requestPending ? t.core.common.working : technical.request}
+            </button>
+            <button type="button" className="hud-btn min-h-11" disabled={requestPending} onClick={() => setModal(null)}>
+              {d.cancel}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={modal === "reroll" && !!openRoll && !rerollLocked} onClose={() => setModal(null)}>
+        <ModalHeader title={freeSwap ? technical.confirm : rerollIsInstant ? d.rerollModalTitleNow : d.rerollModalTitle} subtitle={openRoll?.game?.title ?? null} />
+        {!rerollIsInstant && <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>}
         <form action={rerollFormAction} className="mt-4 flex flex-col gap-3">
           <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
           <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
@@ -649,12 +672,12 @@ export default function RollCard({
             </label>
           )}
           <p className="border border-dim/20 bg-background/40 px-2 py-2 font-mono text-xs leading-relaxed text-dim [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-            {rerollApproved ? d.rerollConfirmApproved : rerollNeedsApproval ? d.rerollConfirm : d.rerollConfirmInstant}
+            {freeSwap ? technical.cost : rerollApproved ? d.rerollConfirmApproved : rerollNeedsApproval ? d.rerollConfirm : d.rerollConfirmInstant}
           </p>
           {rerollState.error ? <p className="text-sm text-danger">{rerollState.error}</p> : null}
           <div className="flex gap-2 pt-2">
             <button type="submit" className="hud-btn inline-flex items-center gap-1.5" disabled={rerollPending}>
-              <ArrowPathIcon className="size-4" aria-hidden /> {d.submit}
+              <ArrowPathIcon className="size-4" aria-hidden /> {freeSwap ? technical.replace : d.submit}
             </button>
             <button type="button" className="hud-btn" onClick={() => setModal(null)} disabled={rerollPending}>
               {d.cancel}

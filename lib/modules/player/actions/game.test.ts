@@ -5,6 +5,8 @@ const dict = {
     errors: {
       gameParticipantNotFound: "Participant not found",
       gameRollNotFound: "Roll not found",
+      gameStopInvalid: "Invalid stop",
+      gameBypassInvalid: "Invalid path",
       gameAlreadyHaveRoll: "You already have a rolled game",
       formUnknown: "Unknown error",
     },
@@ -92,6 +94,52 @@ describe("rollAction", () => {
 });
 
 describe("resolveAction", () => {
+  it("only forwards one bypass for a pass with no simultaneous stop", async () => {
+    const data = form({ seasonPlayerId: "sp-1", rollId: "r1", outcome: "dropped", bypass: "2:4" });
+    expect(await resolveAction({}, data)).toEqual({ error: "Invalid path" });
+    data.set("outcome", "passed");
+    data.append("bypass", "4:2");
+    expect(await resolveAction({}, data)).toEqual({ error: "Invalid path" });
+    data.set("bypass", "2:4");
+    data.set("stopAt", "3");
+    expect(await resolveAction({}, data)).toEqual({ error: "Invalid path" });
+    expect(state.resolveGameRoll).not.toHaveBeenCalled();
+    data.delete("stopAt");
+    state.resolveGameRoll.mockResolvedValue({});
+    await resolveAction({}, data);
+    expect(state.resolveGameRoll).toHaveBeenCalledWith(expect.objectContaining({ bypass: "2:4", outcome: "passed" }));
+  });
+
+  it("only forwards a single explicit technical request on a reroll", async () => {
+    const data = form({ seasonPlayerId: "sp-1", rollId: "r1", outcome: "dropped", technical: "1", reason: "Unavailable" });
+    expect(await resolveAction({}, data)).toEqual({ error: "Unknown error" });
+    data.set("outcome", "rerolled");
+    data.append("technical", "1");
+    expect(await resolveAction({}, data)).toEqual({ error: "Unknown error" });
+    data.set("technical", "true");
+    expect(await resolveAction({}, data)).toEqual({ error: "Unknown error" });
+    expect(state.resolveGameRoll).not.toHaveBeenCalled();
+    data.set("technical", "1");
+    state.resolveGameRoll.mockResolvedValue({});
+    await resolveAction({}, data);
+    expect(state.resolveGameRoll).toHaveBeenCalledWith(expect.objectContaining({
+      rollId: "r1", outcome: "rerolled", reason: "Unavailable", technical: true,
+    }));
+  });
+
+  it("accepts a single cell number and rejects malformed or duplicated consent", async () => {
+    const data = form({ seasonPlayerId: "sp-1", rollId: "r1", outcome: "passed", stopAt: "3.5" });
+    expect(await resolveAction({}, data)).toEqual({ error: "Invalid stop" });
+    data.set("stopAt", "3");
+    data.append("stopAt", "5");
+    expect(await resolveAction({}, data)).toEqual({ error: "Invalid stop" });
+    expect(state.resolveGameRoll).not.toHaveBeenCalled();
+    state.resolveGameRoll.mockResolvedValue({});
+    data.set("stopAt", "7");
+    await resolveAction({}, data);
+    expect(state.resolveGameRoll).toHaveBeenCalledWith(expect.objectContaining({ rollId: "r1", stopAt: 7 }));
+  });
+
   it("requires a season player id first", async () => {
     expect(await resolveAction({}, form({}))).toEqual({ error: "Participant not found" });
     expect(state.resolveGameRoll).not.toHaveBeenCalled();

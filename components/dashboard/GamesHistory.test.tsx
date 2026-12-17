@@ -7,6 +7,8 @@ import { getDictionary } from "@/lib/i18n/dictionaries";
 import type { GameSummary } from "@/components/dashboard/RollCard";
 
 import { GamesHistory, type HistoryRoll } from "./GamesHistory";
+import { onChatDraft } from "@/components/chat/draft";
+import { format } from "@/lib/i18n/format";
 
 const t = getDictionary("en");
 
@@ -63,6 +65,22 @@ function renderHistory(rolls: HistoryRoll[]) {
 afterEach(() => cleanup());
 
 describe("GamesHistory list", () => {
+  it("never fills a new tip or a chat draft from the player's pass notes", () => {
+    const c = t.core.dashboard.company;
+    const drafts: string[] = [];
+    const release = onChatDraft(({ text }) => drafts.push(text));
+    try {
+      renderHistory([roll({ notes: "The last room", tipEditor: { body: null, canShare: true } })]);
+      fireEvent.click(screen.getByText(c.add));
+      expect((screen.getByRole("textbox", { name: c.prompt }) as HTMLTextAreaElement).value).toBe("");
+      expect(drafts).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: c.highlight }));
+      expect(drafts).toEqual([format(c.highlightDraft, { title: "Doom" })]);
+    } finally {
+      release();
+    }
+  });
+
   it("renders nothing for an empty history", () => {
     const { container } = renderHistory([]);
     expect(container.querySelectorAll("li")).toHaveLength(0);

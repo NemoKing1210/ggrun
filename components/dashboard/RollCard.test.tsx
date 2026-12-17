@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
+import { TurnFeedbackContext } from "./turn-feedback";
 
 import RollCard, {
   type GameSummary,
@@ -55,37 +56,53 @@ const openRoll = (over: Partial<OpenRollView> = {}): OpenRollView => ({
   ...over,
 });
 
-function renderCard(over: {
+function card(over: {
+  bypass?: Parameters<typeof RollCard>[0]["bypass"];
+  tacticalStops?: Parameters<typeof RollCard>[0]["tacticalStops"];
   openRoll?: OpenRollView | null;
   pendingReroll?: PendingRerollView | null;
   pendingCompletion?: PendingCompletionView | null;
-  rerollsUsed?: number;
+  rerollAvailability?: Parameters<typeof RollCard>[0]["rerollAvailability"];
   rerollNeedsApproval?: boolean;
-  rerollApproved?: boolean;
+  rerollApproved?: Parameters<typeof RollCard>[0]["rerollApproved"];
+  technicalReplacements?: boolean;
   lastDice?: number[] | null;
   catalogGames?: Array<{ title: string; coverUrl: string | null; platform: string | null }>;
   reacting?: boolean;
   choosing?: boolean;
+  openingChallenge?: boolean;
+  opener?: Parameters<typeof RollCard>[0]["opener"];
+  peers?: Parameters<typeof RollCard>[0]["peers"];
   conditions?: Parameters<typeof RollCard>[0]["conditions"];
 } = {}) {
-  return render(
+  return (
     <I18nProvider locale="en" t={t}>
       <RollCard
         seasonPlayerId="sp1"
+        tacticalStops={over.tacticalStops}
+        bypass={over.bypass}
         openRoll={over.openRoll ?? null}
         pendingReroll={over.pendingReroll ?? null}
         pendingCompletion={over.pendingCompletion ?? null}
-        rerollsUsed={over.rerollsUsed ?? 0}
+        rerollAvailability={over.rerollAvailability ?? "allowed"}
         rerollNeedsApproval={over.rerollNeedsApproval ?? false}
         rerollApproved={over.rerollApproved ?? false}
+        technicalReplacements={over.technicalReplacements}
         lastDice={over.lastDice ?? null}
         catalogGames={over.catalogGames ?? []}
         {...(over.reacting !== undefined ? { reacting: over.reacting } : {})}
         {...(over.choosing !== undefined ? { choosing: over.choosing } : {})}
+        openingChallenge={over.openingChallenge}
+        opener={over.opener}
+        peers={over.peers}
         {...(over.conditions !== undefined ? { conditions: over.conditions } : {})}
       />
-    </I18nProvider>,
+    </I18nProvider>
   );
+}
+
+function renderCard(over: Parameters<typeof card>[0] = {}) {
+  return render(card(over));
 }
 
 const formOf = (el: HTMLElement) => el.closest("form") as HTMLFormElement;
@@ -120,7 +137,128 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("RollCard technical replacements", () => {
+  const tech = d.technical;
+  const options = { technicalReplacements: true, openRoll: openRoll() };
+
+  it("only offers a request when enabled and no other approval or decision is active", () => {
+    const view = renderCard({ openRoll: openRoll() });
+    const request = () => screen.queryByRole("button", { name: tech.label });
+    expect(request()).toBeNull();
+    view.rerender(card({ ...options, rerollApproved: true }));
+    expect(request()).toBeNull();
+    view.rerender(card({ ...options, reacting: true }));
+    expect(request()).toBeNull();
+    view.rerender(card({ technicalReplacements: true }));
+    expect(request()).toBeNull();
+  });
+
+  it.each(["disabled", "spent", "allowed"] as const)(
+    "queues a private reason without spinning the carousel when ordinary rerolls are %s",
+    async (rerollAvailability) => {
+      renderCard({ ...options, rerollAvailability, rerollNeedsApproval: false });
+      fireEvent.click(screen.getByRole("button", { name: tech.label }));
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByText(tech.privacy)).toBeTruthy();
+      expect(dialog.getByText(tech.cost)).toBeTruthy();
+      expect(dialog.queryByText(d.publicNote)).toBeNull();
+      const reason = dialog.getByLabelText(tech.reason) as HTMLTextAreaElement;
+      const submit = dialog.getByRole("button", { name: tech.request }) as HTMLButtonElement;
+      expect(reason.required).toBe(true);
+      expect(reason.minLength).toBe(5);
+      fireEvent.change(reason, { target: { value: "  abc  " } });
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(reason, { target: { value: "Server offline" } });
+      await act(async () => { fireEvent.click(submit); });
+      const formData = actions.resolve.mock.calls[0]![1] as FormData;
+      expect(Object.fromEntries(formData)).toEqual({
+        seasonPlayerId: "sp1", rollId: "r1", outcome: "rerolled", reason: "Server offline", technical: "1",
+      });
+      expect(screen.queryByText(d.rolling)).toBeNull();
+      expect(screen.getByRole("button", { name: d.passedButton })).toBeTruthy();
+    },
+  );
+
+  it("keeps the technical request available when the game disappeared and preserves a failed submission", async () => {
+    actions.resolve.mockResolvedValueOnce({ error: "Try again" });
+    renderCard({ ...options, openRoll: openRoll({ game: null }), rerollAvailability: "disabled" });
+    fireEvent.click(screen.getByRole("button", { name: tech.label }));
+    const reason = screen.getByLabelText(tech.reason) as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: "Game missing" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: tech.request })); });
+    expect(screen.getByRole("alert").textContent).toBe("Try again");
+    expect(reason.value).toBe("Game missing");
+  });
+
+  it("locks the game while waiting and keeps the private explanation off the card", () => {
+    renderCard({ ...options, pendingReroll: {
+      technical: true, id: "request-1", reason: "Private details", requestedAt: new Date().toISOString(),
+    } });
+    expect(screen.getByText(tech.pendingHint)).toBeTruthy();
+    expect(screen.queryByText("Private details")).toBeNull();
+    for (const name of [tech.pending, d.passedButton, d.dropButton]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.queryByRole("button", { name: tech.label })).toBeNull();
+  });
+
+  it.each(["disabled", "spent"] as const)(
+    "confirms the approved free swap as a plain reroll when ordinary rerolls are %s",
+    async (rerollAvailability) => {
+      renderCard({
+        ...options, rerollAvailability, rerollApproved: "technical", rerollNeedsApproval: true,
+        openRoll: rerollAvailability === "spent" ? openRoll() : openRoll({ game: null }),
+      });
+      expect(screen.getByText(tech.approved)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: tech.replace }));
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByText(tech.confirm)).toBeTruthy();
+      expect(dialog.queryByRole("textbox")).toBeNull();
+      await act(async () => { fireEvent.click(dialog.getByRole("button", { name: tech.replace })); });
+      expect(Object.fromEntries(actions.resolve.mock.calls[0]![1] as FormData)).toEqual({
+        seasonPlayerId: "sp1", rollId: "r1", outcome: "rerolled",
+      });
+    },
+  );
+
+  it("never converts a disabled technical approval to a regular paid reroll", () => {
+    renderCard({ openRoll: openRoll(), rerollApproved: "technical", rerollAvailability: "allowed" });
+    expect(screen.getByText(tech.unavailable)).toBeTruthy();
+    expect((screen.getByRole("button", { name: d.rerollButton }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: d.passedButton }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: tech.replace })).toBeNull();
+  });
+});
+
 describe("RollCard idle state", () => {
+  it("shows a known opener with its own deadline only before drawing the game", () => {
+    const opener = { title: "Hidden paths", hours: 12 };
+    const view = renderCard({ openingChallenge: true, opener });
+    expect(screen.getByText(format(d.company.opening, opener))).toBeTruthy();
+    expect(screen.getByText(format(d.company.timed, opener))).toBeTruthy();
+    view.rerender(card({ openingChallenge: true, opener: { ...opener, hours: null } }));
+    expect(screen.getByText(d.company.untimed)).toBeTruthy();
+    view.rerender(card({ openRoll: openRoll(), opener }));
+    expect(screen.queryByText(format(d.company.opening, opener))).toBeNull();
+  });
+
+  it("shows company only for a revealed game, with no empty matching panel", () => {
+    const peers = [{ username: "leaf", displayName: "Leaf", passed: true, tip: null }];
+    const view = renderCard({ peers });
+    expect(screen.queryByRole("region", { name: d.company.title })).toBeNull();
+    view.rerender(card({ openRoll: openRoll(), peers }));
+    expect(screen.getByRole("link", { name: "Leaf" }).getAttribute("href")).toBe("/players/leaf");
+    view.rerender(card({ openRoll: openRoll(), peers: [] }));
+    expect(screen.queryByRole("region", { name: d.company.title })).toBeNull();
+  });
+
+  it("announces the challenge timer before the draw and clears the notice at game choice", () => {
+    const view = renderCard({ openingChallenge: true });
+    expect(screen.getByText(t.rules.ieeFirstRoll)).toBeTruthy();
+    view.rerender(card({ openingChallenge: true, choosing: true }));
+    expect(screen.queryByText(t.rules.ieeFirstRoll)).toBeNull();
+  });
+
   it("invites a roll with the season player wired into the form", () => {
     const { container } = renderCard();
     expect(screen.getByText("// READY TO ROLL")).toBeTruthy();
@@ -128,6 +266,25 @@ describe("RollCard idle state", () => {
     expect(screen.getByRole("button", { name: d.rollButton })).toBeTruthy();
     const hidden = container.querySelector<HTMLInputElement>('input[name="seasonPlayerId"]');
     expect(hidden?.value).toBe("sp1");
+  });
+
+  it("reveals the server pick and its conditions even outside the first 14 previews", async () => {
+    const previews = Array.from({ length: 19 }, (_, i) => game({ title: `Game ${i}`, coverUrl: null }));
+    const catalogGames = [...previews, game()];
+    const view = renderCard({ catalogGames });
+    await act(async () => { fireEvent.submit(formOf(screen.getByRole("button", { name: d.rollButton }))); });
+    view.rerender(card({
+      catalogGames, openRoll: openRoll(),
+      conditions: [{ id: "c", text: { en: "No hints", ru: "Без подсказок" }, from: { en: "Trial", ru: "Испытание" } }],
+    }));
+    expect(view.container.querySelector('img[alt="Doom"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: d.skipReveal }));
+    expect(screen.getByText("SELECTED")).toBeTruthy();
+    expect(screen.getByRole("region", { name: t.iee.conditions.heading }).textContent).toContain("No hints");
+    fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
+    const modal = within(screen.getByRole("dialog"));
+    expect(modal.getByRole("region", { name: t.iee.conditions.heading }).textContent).toContain("No hints");
+    expect(modal.getByText(d.publicNote)).toBeTruthy();
   });
 
   it("surfaces a failed roll as an alert", async () => {
@@ -165,14 +322,22 @@ describe("RollCard open roll", () => {
   });
 
   it("locks the reroll once the season allowance is spent", () => {
-    renderCard({ openRoll: openRoll(), rerollsUsed: 1, rerollApproved: false });
+    renderCard({ openRoll: openRoll(), rerollAvailability: "spent", rerollApproved: false });
     const reroll = screen.getByRole("button", { name: d.rerollButton }) as HTMLButtonElement;
     expect(reroll.disabled).toBe(true);
     expect(reroll.getAttribute("title")).toBe(d.rerollLockedTitle);
   });
 
+  it("explains disabled rerolls even when an older approval exists", () => {
+    renderCard({ openRoll: openRoll(), rerollAvailability: "disabled", rerollApproved: true });
+    const reroll = screen.getByRole("button", { name: d.rerollButton }) as HTMLButtonElement;
+    expect(reroll.disabled).toBe(true);
+    expect(reroll.title).toBe(d.rerollDisabledTitle);
+    expect(screen.queryByText(d.rerollApprovedBanner)).toBeNull();
+  });
+
   it("keeps the reroll open when a judge approved it", () => {
-    renderCard({ openRoll: openRoll(), rerollsUsed: 1, rerollApproved: true });
+    renderCard({ openRoll: openRoll(), rerollAvailability: "allowed", rerollApproved: true });
     const reroll = screen.getByRole("button", { name: d.rerollApprovedButton }) as HTMLButtonElement;
     expect(reroll.disabled).toBe(false);
     expect(screen.getByText(d.rerollApprovedBanner)).toBeTruthy();
@@ -266,6 +431,59 @@ describe("RollCard open roll", () => {
 });
 
 describe("RollCard resolve modals", () => {
+  function withGoal(goal: number | null, available = 1, bypass?: Parameters<typeof RollCard>[0]["bypass"]) {
+    return (
+      <TurnFeedbackContext.Provider value={{ goal, holdInventory: () => () => {}, capture: (promise) => promise }}>
+        {card({ openRoll: openRoll(), tacticalStops: { available, position: 2, finish: 12 }, bypass })}
+      </TurnFeedbackContext.Provider>
+    );
+  }
+
+  it("only sends the marker on explicit consent for the current goal", async () => {
+    const view = render(withGoal(5));
+    fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
+    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    expect(new FormData(form).has("stopAt")).toBe(false);
+    fireEvent.click(screen.getByRole("switch", { name: format(t.iee.stops.confirm, { position: 5 }) }));
+    expect(new FormData(form).get("stopAt")).toBe("5");
+    view.rerender(withGoal(6));
+    expect(new FormData(form).has("stopAt")).toBe(false);
+    fireEvent.click(screen.getByRole("switch", { name: format(t.iee.stops.confirm, { position: 6 }) }));
+    fireEvent.submit(form);
+    await waitFor(() => expect(actions.resolve).toHaveBeenCalledTimes(1));
+    expect((actions.resolve.mock.calls[0][1] as FormData).get("stopAt")).toBe("6");
+  });
+
+  it("starts on the main path, never submits two plans, and forgets the choice on cancel", () => {
+    render(withGoal(5, 1, { bonus: 3, penalty: 4, key: "3:4", bonusSum: 1, penaltySum: 2 }));
+    const open = () => fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
+    open();
+    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    const toggle = () => fireEvent.click(screen.getByRole("switch", { name: t.board.bypass.choose }));
+    expect(new FormData(form).has("bypass")).toBe(false);
+    toggle();
+    expect(new FormData(form).get("bypass")).toBe("3:4");
+    fireEvent.click(screen.getByRole("switch", { name: format(t.iee.stops.confirm, { position: 5 }) }));
+    expect(new FormData(form).get("stopAt")).toBe("5");
+    expect(new FormData(form).has("bypass")).toBe(false);
+    toggle();
+    expect(new FormData(form).has("stopAt")).toBe(false);
+    fireEvent.click(within(form).getByRole("button", { name: d.cancel }));
+    open();
+    expect(screen.getByRole("switch", { name: t.board.bypass.choose }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it.each([[null, 1], [1, 1], [2, 1], [12, 1], [5, 0]] as const)(
+    "keeps a normal pass available for goal %s and balance %s", (goal, available) => {
+      render(withGoal(goal, available));
+      expect(screen.getByText(available ? t.iee.stops.mark : t.iee.stops.earn)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
+      const form = formOf(screen.getByRole("button", { name: d.submit }));
+      expect(within(form).queryByRole("switch")).toBeNull();
+      expect(new FormData(form).has("stopAt")).toBe(false);
+    },
+  );
+
   it("submits a pass with comment and rating", async () => {
     renderCard({ openRoll: openRoll() });
     fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
@@ -313,6 +531,7 @@ describe("RollCard resolve modals", () => {
     const formData = actions.resolve.mock.calls[0][1] as FormData;
     expect(formData.get("outcome")).toBe("rerolled");
     expect(formData.get("reason")).toBe("wrong genre");
+    expect(formData.has("technical")).toBe(false);
   });
 
   it("skips the reason field for an approved reroll", () => {

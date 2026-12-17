@@ -4,10 +4,12 @@ import { startTransition, useActionState, useCallback, useEffect, useState } fro
 import { PlusIcon, RocketLaunchIcon, XMarkIcon } from "@heroicons/react/24/outline";
 
 import { createSeasonAction } from "@/lib/modules/season/actions/seasons";
+import { SHORT_RUN_PRESET } from "@/lib/modules/season/short-run";
 import { useI18n } from "@/lib/i18n/client";
 import { Modal } from "@/components/ui/Modal";
 import { Field } from "@/components/ui/Field";
 import { Select } from "@/components/ui/Select";
+import { Switch } from "@/components/ui/Switch";
 import { DebugError } from "@/components/ui/DebugError";
 import { useActionToast } from "@/components/ui/toast";
 import { SeasonSlugFields } from "@/components/admin/SeasonSlugFields";
@@ -51,6 +53,8 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
   const { t } = useI18n();
   const [state, formAction, pending] = useActionState(createSeasonAction, {});
   const [cloneId, setCloneId] = useState("");
+  const [shortRun, setShortRun] = useState(false);
+  const [shortRunBypasses, setShortRunBypasses] = useState(false);
   const [routeEdit, setRouteEdit] = useState<BoardRoute>();
   const [themeEdit, setThemeEdit] = useState<BoardVisualTheme>();
   const source = seasons.find((season) => season.id === cloneId);
@@ -97,6 +101,8 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
           <Field label={t.admin.createSeason.cloneLabel} className="sm:col-span-2">
             <Select name="cloneFrom" value={cloneId} onChange={(event) => {
               setCloneId(event.target.value);
+              setShortRun(false);
+              setShortRunBypasses(false);
               setRouteEdit(undefined);
               setThemeEdit(undefined);
             }}>
@@ -109,8 +115,31 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
             </Select>
           </Field>
         </div>
+        {!cloneId && (
+          <Switch
+            checked={shortRun}
+            onChange={(on) => {
+              setShortRun(on);
+              if (!on) setShortRunBypasses(false);
+            }}
+            label={t.admin.createSeason.shortRun}
+            description={t.admin.createSeason.shortRunHint}
+          />
+        )}
+        {!cloneId && shortRun && (
+          <div className="border-l-2 border-amber/50 pl-4">
+            <input type="hidden" name="shortRun" value="1" />
+            <Switch
+              checked={shortRunBypasses}
+              onChange={setShortRunBypasses}
+              label={t.admin.createSeason.shortRunBypasses}
+              description={t.admin.createSeason.shortRunBypassesHint}
+            />
+            {shortRunBypasses && <input type="hidden" name="shortRunBypasses" value="1" />}
+          </div>
+        )}
         <BoardRouteEditor route={route} visualTheme={visualTheme} automaticTheme={resolveBoardTheme(DEFAULT_SEASON_CONFIG)}
-          boardSize={source?.cells ?? DEFAULT_SEASON_CONFIG.board.size}
+          boardSize={source?.cells ?? (shortRun ? SHORT_RUN_PRESET.board.size : DEFAULT_SEASON_CONFIG.board.size)}
           onRouteChange={setRouteEdit} onThemeChange={setThemeEdit} />
         {(!source || routeEdit) && route && <input type="hidden" name="board_route" value={JSON.stringify(route)} />}
         {(!source || themeEdit) && <input type="hidden" name="board_visualTheme" value={visualTheme} />}

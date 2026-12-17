@@ -12,6 +12,7 @@ import {
   standingBySeason,
   effectBadgesBySeason,
   getInstanceRow,
+  getInventoryPeer,
   listActiveEffects,
   listActiveInstances,
   listActiveObjects,
@@ -94,6 +95,13 @@ beforeEach(() => {
 });
 
 describe("single instances", () => {
+  it("resolves a participant's account and membership or returns null for a missing participant", async () => {
+    const peer = { seasonId: "season", playerId: "user", status: "finished", isBlocked: false };
+    dbFake.selectResults.push([peer], []);
+    await expect(getInventoryPeer("present")).resolves.toEqual(peer);
+    await expect(getInventoryPeer("gone")).resolves.toBeNull();
+  });
+
   it("reads one instance by id, or null", async () => {
     const found = row("hex_scroll");
     dbFake.selectResults.push([found], []);

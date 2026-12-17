@@ -41,6 +41,8 @@ const seasonActions: NotificationActionDef[] = [
   { id: "view_season", labelKey: "viewSeason", href: "/seasons/{seasonSlug}" },
 ];
 
+const challengesHref = "/dashboard#hq-challenges";
+
 export const NOTIFICATION_TEMPLATES: Record<NotificationKind, NotificationTemplate> = {
   player_added: {
     kind: "player_added",
@@ -147,6 +149,17 @@ export const NOTIFICATION_TEMPLATES: Record<NotificationKind, NotificationTempla
     href: "/dashboard",
     actions: dashboardActions,
     dedupeKeyOf: ({ requestId }) => (requestId ? `completion:rejected:${requestId}` : null),
+  },
+  challenge_revision: {
+    kind: "challenge_revision",
+    titleKey: "challengeRevision",
+    bodyKey: "challengeRevision",
+    severity: "warning",
+    icon: "ScaleIcon",
+    href: challengesHref,
+    actions: [{ id: "open_challenges", labelKey: "openChallenges", href: challengesHref }],
+    // A resubmission of the same challenge gets a new request ID.
+    dedupeKeyOf: ({ requestId }) => (requestId ? `challenge:revision:${requestId}` : null),
   },
   decision_opened: {
     kind: "decision_opened",

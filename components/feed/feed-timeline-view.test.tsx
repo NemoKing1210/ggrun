@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n/client";
+import type { Locale } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/dictionaries";
 
 import { FeedTimelineView } from "./feed-timeline-view";
@@ -26,12 +27,14 @@ const row = (over: Partial<SerializedFeedRow> = {}): SerializedFeedRow => ({
 });
 
 function renderView(props: {
+  locale?: Locale;
   rows?: SerializedFeedRow[];
   hasAny?: boolean;
   onClearFilter?: () => void;
 }) {
+  const locale = props.locale ?? "en";
   return render(
-    <I18nProvider locale="en" t={t}>
+    <I18nProvider locale={locale} t={getDictionary(locale)}>
       <FeedTimelineView
         rows={props.rows ?? []}
         hasAny={props.hasAny ?? true}
@@ -120,6 +123,45 @@ describe("FeedTimelineView rows", () => {
     renderView({ rows: [row({ eventType: "moved", payload: { from: 3, to: 9 } })] });
     expect(screen.getByText(/: cell 3 →/)).toBeTruthy();
     expect(screen.getByText("9")).toBeTruthy();
+  });
+
+  it("marks the bypass alongside a stop only when the move confirms one", () => {
+    renderView({ locale: "ru", rows: [
+      row({ id: "a", eventType: "moved", payload: { from: 3, to: 5, stoppedAt: 5, bypassed: true } }),
+      row({ id: "b", eventType: "moved", payload: { from: 3, to: 6, bypassed: false } }),
+    ] });
+    const [detour, direct] = screen.getAllByRole("listitem");
+    expect(detour.textContent).toContain("остановка по выбору на клетке №5 · по обходу");
+    expect(direct.textContent).not.toContain("по обходу");
+  });
+
+  it("labels the whole technical replacement flow and never prints private reasons or judge notes", () => {
+    const payload = { technical: true, reason: "Private report", adminNote: "Judge notes" };
+    const { container } = renderView({ rows: [
+      row({ id: "a", eventType: "reroll_requested", payload }),
+      row({ id: "b", eventType: "reroll_rejected", payload }),
+      row({ id: "c", eventType: "reroll_approved", payload }),
+      row({ id: "d", eventType: "game_rerolled", payload: { ...payload, title: "Doom" } }),
+      row({ id: "e", eventType: "game_rerolled", payload: { ...payload, choosing: 3 } }),
+    ] });
+    expect(container.textContent).not.toMatch(/Private report|Judge notes/);
+    expect(screen.getAllByRole("listitem").map((li) => li.querySelector("p")!.textContent)).toEqual([
+      "Ada requested a technical replacement",
+      "Ada had a technical replacement request declined",
+      "Ada received approval for a free technical replacement",
+      "Ada used a free technical replacement → “Doom”",
+      "Ada used a free technical replacement → a choice of 3 games",
+    ]);
+  });
+
+  it("keeps ordinary public reroll reasons and renders requests and verdicts in the reader's language", () => {
+    renderView({ locale: "uk", rows: [
+      row({ id: "a", eventType: "reroll_requested", payload: { reason: "Already played" } }),
+      row({ id: "b", eventType: "reroll_rejected", payload: { reason: "Try again", technical: false } }),
+    ] });
+    const [request, verdict] = screen.getAllByRole("listitem");
+    expect(request.textContent).toContain("Ada надіслав запит на рерол — «Already played»");
+    expect(verdict.textContent).toContain("Ada — суддя відхилив запит на рерол — «Try again»");
   });
 
   it("renders an out-of-turn move, naming the entry only where the row records it", () => {

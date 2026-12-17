@@ -33,6 +33,10 @@ import {
 import { FormShell } from "@/components/admin/FormShell";
 import { ConfirmButton } from "@/components/admin/ConfirmButton";
 import { SeasonCreateModal } from "@/components/admin/SeasonCreateModal";
+import { SeasonReadiness } from "@/components/admin/SeasonReadiness";
+import { listEventTemplates } from "@/lib/modules/iee/repository";
+import { seasonReadiness, type SeasonReadinessWarning } from "@/lib/modules/season/service/readiness";
+import { isBotUsername } from "@/lib/shared/utils/bots";
 import { parseSeasonConfig } from "@/lib/modules/game/service/helpers";
 import { DEFAULT_SEASON_CONFIG } from "@/lib/engine/config/defaults";
 import { PresenceAvatar } from "@/components/ui/Presence";
@@ -62,9 +66,10 @@ type SeasonOverview = {
   boardSize: number;
   hasBoard: boolean;
   liveRolls: number;
+  warnings: SeasonReadinessWarning[];
 };
 
-async function loadOverview(season: Season): Promise<SeasonOverview> {
+async function loadOverview(season: Season, activeEventKeys: string[]): Promise<SeasonOverview> {
   const [roster, stats, board, active] = await Promise.all([
     getLeaderboard(season.id),
     getSeasonStats(season.id),
@@ -79,6 +84,10 @@ async function loadOverview(season: Season): Promise<SeasonOverview> {
     boardSize: cells.length,
     hasBoard: !!board,
     liveRolls: active.length,
+    warnings: season.status === "archived" || season.status === "finished"
+      ? []
+      : seasonReadiness(parseSeasonConfig(season.config), cells, activeEventKeys,
+          roster.filter((p) => !isBotUsername(p.username) && !p.isBlocked && (p.status === "active" || p.status === "finished")).length),
   };
 }
 
@@ -129,6 +138,10 @@ function StatusControls({
   return (
     <>
       {next.map((target) => {
+        const resuming = target === "active" && season.status === "paused";
+        const label = resuming
+          ? t.admin.overview.resumeButton
+          : t.core.seasonStatuses[target as keyof typeof t.core.seasonStatuses];
         const locked =
           target === "active" && activeSeason && activeSeason.id !== season.id;
         if (locked) {
@@ -142,11 +155,7 @@ function StatusControls({
               aria-disabled="true"
             >
               <LockClosedIcon className="size-3" aria-hidden />
-              {
-                t.core.seasonStatuses[
-                  target as keyof typeof t.core.seasonStatuses
-                ]
-              }
+              {label}
             </span>
           );
         }
@@ -154,17 +163,13 @@ function StatusControls({
           <FormShell
             key={target}
             action={changeStatusAction}
-            submitLabel={
-              t.core.seasonStatuses[
-                target as keyof typeof t.core.seasonStatuses
-              ]
-            }
+            submitLabel={label}
             className="inline-flex items-center gap-2"
             submitClassName="hud-btn !py-1 !px-2.5 text-[11px] leading-none"
             confirmMessage={format(
-              t.admin.overview.statusConfirm[
-                target as keyof typeof t.admin.overview.statusConfirm
-              ],
+              resuming
+                ? t.admin.overview.resumeConfirm
+                : t.admin.overview.statusConfirm[target as keyof typeof t.admin.overview.statusConfirm],
               { season: season.title },
             )}
             confirmDanger={target === "finished" || target === "archived"}
@@ -362,6 +367,8 @@ function SeasonCard({
         </div>
       </div>
 
+      <SeasonReadiness warnings={overview.warnings} seasonId={season.id} copy={o.readiness} />
+
       {/* Actions */}
       <div className="flex flex-wrap items-center gap-1.5 border-t border-[#2a2a22] px-4 py-3">
         <StatusControls season={season} activeSeason={activeSeason} t={t} />
@@ -399,10 +406,11 @@ export default async function AdminPage() {
   if (!user || !isStaff(user)) redirect("/login");
   const { t, locale } = await getT();
 
-  const seasons = await listSeasons();
+  const [seasons, templates] = await Promise.all([listSeasons(), listEventTemplates(true)]);
+  const activeEventKeys = templates.map((template) => template.key);
   const activeSeason = seasons.find((s) => s.status === "active") ?? null;
   const overviews = (
-    await Promise.all(seasons.map((s) => loadOverview(s)))
+    await Promise.all(seasons.map((s) => loadOverview(s, activeEventKeys)))
   ).sort((a, b) => {
     if (a.season.status === "active" && b.season.status !== "active") return -1;
     if (b.season.status === "active" && a.season.status !== "active") return 1;

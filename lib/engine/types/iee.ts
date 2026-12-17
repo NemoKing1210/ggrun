@@ -585,6 +585,9 @@ export interface IeeCatchUpConfig {
   maxMultiplier: number;
 }
 
+export const CHALLENGE_TRACKS = ["discovery", "mastery", "community"] as const;
+export type ChallengeTrack = (typeof CHALLENGE_TRACKS)[number];
+
 export interface IeeConfig {
   /** Master switch. Off by default so existing seasons are untouched. */
   enabled: boolean;
@@ -597,6 +600,22 @@ export interface IeeConfig {
   catchUp: IeeCatchUpConfig;
   /** Event template keys enabled for this season. */
   events: string[];
+  /** Optional categories by template key, used only for pairing checkpoint offers. */
+  challengeTracks?: Record<string, ChallengeTrack>;
+  /** Offer one challenge on the first new game roll of each participant. */
+  challengeOnFirstRoll: boolean;
+  /** Pin a single pool member for the opener. An unavailable pin never starts a different timer. */
+  firstRollEvent?: string;
+  /** Offer challenges for crossing checkpoints on a linear route. */
+  milestones: boolean;
+  /** Place checkpoints at region entrances and favour the local challenge category. */
+  routeChapters?: boolean;
+  /** Dedicated team challenges. Their templates stay out of the ordinary pool. */
+  expedition?: { bridge?: string; observatory?: string; target: number };
+  /** One optional stop per approved challenge on a linear route. */
+  tacticalStops: boolean;
+  /** Shared goal for distinct runners with an approved challenge. */
+  lighthouse: boolean;
   /** Cap on active effects per player; null = no cap (spec §4.5). */
   maxActiveEffectsPerPlayer: number | null;
   /** Active instances per player carrying a tag, by tag. */

@@ -143,6 +143,7 @@ const rerollRequest: UserRerollRequestRow = {
   seasonPlayerId: "sp-1",
   gameRollId: "roll-1",
   reason: "The board glitched",
+  technical: false,
   status: "pending",
   adminNote: null,
   requestedAt: new Date("2026-03-03T12:00:00.000Z"),
@@ -159,6 +160,7 @@ const completionRequest: UserCompletionRequestRow = {
   gameRollId: "roll-1",
   outcome: "passed",
   reason: "Finished the run",
+  bypass: null,
   rating: 9,
   status: "pending",
   adminNote: null,
@@ -512,6 +514,14 @@ describe("UserDetailPage", () => {
 
     expect(screen.getByText(t.admin.users.gameplay.seasonsEmpty).textContent).toBe(t.admin.users.gameplay.seasonsEmpty);
     expect(screen.getByText(t.admin.users.gameplay.rollsEmpty).textContent).toBe(t.admin.users.gameplay.rollsEmpty);
+  });
+
+  it("distinguishes a technical replacement and explains what a judge is authorising", () => {
+    renderPage({ requests: { rerolls: [{ ...rerollRequest, technical: true }], completions: [] }, activeTab: "moderation" });
+    const technical = t.core.dashboard.technical;
+    expect(screen.getByText(technical.label)).toBeTruthy();
+    expect(screen.getByText(format(technical.approveConfirm, { player: "Alice Liddell" }))).toBeTruthy();
+    expect(screen.queryByText(format(t.admin.moderation.approveConfirm, { player: "Alice Liddell" }))).toBeNull();
   });
 
   it("approves a pending reroll with the request and user ids", async () => {

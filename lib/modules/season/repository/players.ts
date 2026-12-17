@@ -15,6 +15,7 @@ import {
 } from "@/db/schema";
 
 export type LeaderboardRow = SeasonPlayer & {
+  isBlocked: boolean;
   username: string;
   displayName: string | null;
   avatarUrl: string | null;
@@ -26,6 +27,7 @@ export type LeaderboardRow = SeasonPlayer & {
 
 const leaderboardSelection = {
   player: seasonPlayers,
+  isBlocked: users.isBlocked,
   username: users.username,
   displayName: users.displayName,
   avatarUrl: users.avatarUrl,
@@ -38,6 +40,7 @@ const leaderboardSelection = {
 function flattenLeaderboardRows(
   rows: Array<{
     player: SeasonPlayer;
+    isBlocked: boolean;
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
@@ -49,6 +52,7 @@ function flattenLeaderboardRows(
 ): LeaderboardRow[] {
   return rows.map((r) => ({
     ...r.player,
+    isBlocked: r.isBlocked,
     username: r.username,
     displayName: r.displayName,
     avatarUrl: r.avatarUrl,

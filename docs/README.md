@@ -10,6 +10,9 @@ the files that tooling and conventions expect there: [`README.md`](../README.md)
 
 | Doc | What it covers |
 | --- | --- |
+| [`MODULES.md`](./MODULES.md) | Product modules, entry points, shared rules and suggested first reviews |
+| [`INTERACTIVE_RUNS.md`](./INTERACTIVE_RUNS.md) | Player experience proposal, design alternatives, tradeoffs and first playtest |
+| [`SEASON_ENGAGEMENT_PLAN.md`](./SEASON_ENGAGEMENT_PLAN.md) | Season pilot, shipped changes, next experiments, acceptance tests and retention measures |
 | [`DEVELOPMENT.md`](./DEVELOPMENT.md) | Architecture, layers, commands, code conventions, testing, releases |
 | [`DESIGN.md`](./DESIGN.md) | The HUD design system — **read before writing any UI** |
 | [`ADVENTURE_MAP_PLAN.md`](./ADVENTURE_MAP_PLAN.md) | Adventure map art direction, movement playback, delivery stages and acceptance checks |

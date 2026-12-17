@@ -9,6 +9,9 @@ import { PageHeader } from "@/components/ui/page-header";
 import { PlayerGames, type PlayerGameRow } from "@/components/profile/PlayerGames";
 import type { GameSummary } from "@/components/dashboard/RollCard";
 import { db } from "@/lib/infrastructure/db";
+import { getCurrentUser } from "@/lib/infrastructure/auth/session";
+import { getOwnTips } from "@/lib/modules/player/repository/game-tips";
+import { isBotUsername } from "@/lib/shared/utils/bots";
 import { gameRolls, gamesCatalog, seasonPlayers, seasons, users, type CatalogGame } from "@/db/schema";
 import { getT } from "@/lib/i18n/server";
 import { format } from "@/lib/i18n/format";
@@ -51,9 +54,11 @@ export default async function PlayerGamesPage({ params }: Params) {
 
   const [user] = await db.select().from(users).where(eq(users.username, username)).limit(1);
   if (!user) notFound();
+  const viewer = await getCurrentUser();
+  const tips = viewer?.id === user.id && !isBotUsername(user.username) ? await getOwnTips(viewer.id) : null;
 
   const rows = await db
-    .select({ roll: gameRolls, game: gamesCatalog, season: seasons })
+    .select({ roll: gameRolls, game: gamesCatalog, season: seasons, playerStatus: seasonPlayers.status })
     .from(gameRolls)
     .innerJoin(seasonPlayers, eq(seasonPlayers.id, gameRolls.seasonPlayerId))
     .innerJoin(seasons, eq(seasons.id, seasonPlayers.seasonId))
@@ -61,13 +66,17 @@ export default async function PlayerGamesPage({ params }: Params) {
     .where(eq(seasonPlayers.playerId, user.id))
     .orderBy(desc(gameRolls.rolledAt));
 
-  const games: PlayerGameRow[] = rows.map(({ roll, game, season }) => ({
+  const games: PlayerGameRow[] = rows.map(({ roll, game, season, playerStatus }) => ({
     id: roll.id,
     status: roll.status,
     rolledAt: roll.rolledAt.toISOString(),
     resolvedAt: roll.resolvedAt ? roll.resolvedAt.toISOString() : null,
     rating: roll.rating != null ? Number(roll.rating) : null,
     notes: roll.notes,
+    tipEditor: tips && roll.status === "passed" ? {
+      body: tips.get(roll.id) ?? null,
+      canShare: !!game && season.status === "active" && (playerStatus === "active" || playerStatus === "finished"),
+    } : undefined,
     seasonTitle: season.title,
     game: game ? toGameSummary(game) : null,
   }));

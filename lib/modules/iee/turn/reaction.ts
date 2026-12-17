@@ -120,6 +120,8 @@ export interface ReactionContext {
   outcome: "passed" | "dropped";
   notes: string | null;
   rating: number | null;
+  stop?: { playerEventId: string; target: number };
+  bypass?: string;
   /** Merged into the turn's `game_passed` / `game_dropped` payload — a judge's approval. */
   feedExtra?: Record<string, unknown>;
   view: {

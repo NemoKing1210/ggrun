@@ -9,6 +9,7 @@ import { GameMetaBadges } from "@/components/game/GameMetaBadges";
 import { useI18n } from "@/lib/i18n/client";
 import type { GameSummary } from "@/components/dashboard/RollCard";
 import { RollConditions, type RollConditionItem } from "@/components/dashboard/RollConditions";
+import { GameTipControls, type TipEditor } from "./GameTipControls";
 
 const historyList: Variants = {
   hidden: {},
@@ -30,6 +31,7 @@ export interface HistoryRoll {
   game: GameSummary | null;
   rating: number | null;
   notes: string | null;
+  tipEditor?: TipEditor;
   /** What the game was to be passed with (wave C, IEE spec §6.17); none when absent. */
   conditions?: readonly RollConditionItem[];
 }
@@ -128,6 +130,7 @@ export function GamesHistory({ rolls }: { rolls: HistoryRoll[] }) {
                   </button>
                 )}
               </div>
+              {roll.tipEditor && <GameTipControls rollId={roll.id} title={roll.game?.title ?? ""} editor={roll.tipEditor} />}
             </motion.li>
           ))}
         </motion.ul>

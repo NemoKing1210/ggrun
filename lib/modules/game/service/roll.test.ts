@@ -11,6 +11,7 @@ const dbFake = vi.hoisted(() => {
     where(...args: unknown[]): Chain;
     orderBy(...args: unknown[]): Chain;
     limit(...args: unknown[]): Chain;
+    for(...args: unknown[]): Chain;
     then(onFulfilled: (rows: unknown[]) => unknown): Promise<unknown>;
   }
   const selectResults: unknown[][] = [];
@@ -20,19 +21,38 @@ const dbFake = vi.hoisted(() => {
       where: () => c,
       orderBy: () => c,
       limit: () => c,
+      for: () => c,
       then: (onFulfilled) => Promise.resolve(resolve()).then(onFulfilled),
     };
     return c;
   }
+  const txReads: unknown[][] = [];
+  const commit = vi.fn();
+  const writes = vi.fn((row: Record<string, unknown>) => ({
+    onConflictDoNothing: () => ({ returning: async () => [{ ...row, id: "pe-1" }] }),
+  }));
+  const tx = {
+    select: vi.fn(() => chain(() => txReads.shift() ?? [])),
+    insert: () => ({ values: writes }),
+  };
   const db: { select: () => Chain; transaction: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown> } = {
     select: () => chain(() => selectResults.shift() ?? []),
-    transaction: async (fn) => fn("tx"),
+    transaction: async (fn) => {
+      const result = await fn(tx);
+      commit();
+      return result;
+    },
   };
   return {
     db,
+    tx,
+    txReads,
+    writes,
+    commit,
     selectResults,
     reset: () => {
       selectResults.length = 0;
+      txReads.length = 0;
     },
   };
 });
@@ -232,7 +252,7 @@ describe("rollNewGame", () => {
     picker.started = { rollId: "roll-9", game: HADES, returned: false, choice: null };
 
     await expect(rollNewGame("sp-1")).resolves.toEqual({ rollId: "roll-9", choice: null });
-    expect(pick.startNextGame).toHaveBeenCalledWith("tx", expect.objectContaining({ id: "sp-1" }), expect.any(Object), picker.next, {
+    expect(pick.startNextGame).toHaveBeenCalledWith(dbFake.tx, expect.objectContaining({ id: "sp-1" }), expect.any(Object), picker.next, {
       origin: "roll",
       replacedRollId: null,
       item: null,
@@ -297,5 +317,142 @@ describe("rollNewGame", () => {
     openRoll(null);
     await rollNewGame("sp-1", { actor: actor("user-1", "player") });
     expect(session.getCurrentUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("first draw challenge", () => {
+  const iee = { enabled: true, challengeOnFirstRoll: true, events: ["retired", "photo"] };
+  const photo = { id: "tpl", key: "photo", title: "Take a photo", defaultDeadlineHours: null };
+  const entry = {
+    seasonId: "season-1",
+    seasonPlayerId: "sp-1",
+    eventType: "event_assigned",
+    payload: { eventKey: "photo", title: "Take a photo", playerEventId: "pe-1" },
+  };
+  beforeEach(() => {
+    players.getSeasonPlayerById.mockResolvedValue(seasonPlayer({ rollSeq: 0 }));
+    seasons.getSeasonById.mockResolvedValue(season({ config: { iee } }));
+    openRoll(null);
+  });
+
+  it.each(["game", "choice"])("assigns once on a first %s and announces only after commit", async (kind) => {
+    // Locked participant, roll history, previous assignments, active templates.
+    dbFake.txReads.push([{ status: "active" }], [], [], [photo]);
+    if (kind === "choice") {
+      picker.next = { kind: "choice" };
+      picker.started = { rollId: null, game: null, returned: false, choice: { decisionId: "d-1", offered: 2 } };
+    }
+    const announce = vi.fn(async () => {});
+    eventsInfra.logEvent.mockImplementationOnce(async (_entry, transaction) => {
+      transaction.afterCommit.push(announce);
+    });
+
+    const started = await rollNewGame("sp-1");
+    expect(started).toEqual(kind === "choice"
+      ? { rollId: null, choice: { decisionId: "d-1", offered: 2 } }
+      : { rollId: "roll-1", choice: null });
+    expect(dbFake.writes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      source: "first_roll", sourceMoveId: null, eventKey: "photo", eventTemplateId: "tpl",
+      seasonId: "season-1", seasonPlayerId: "sp-1",
+    }));
+    expect(eventsInfra.logEvent).toHaveBeenCalledWith(entry, { tx: dbFake.tx, afterCommit: [announce] });
+    expect(eventsInfra.logEvent).toHaveBeenCalledTimes(kind === "choice" ? 1 : 2);
+    expect(dbFake.commit).toHaveBeenCalledBefore(announce);
+    expect(announce).toHaveBeenCalledOnce();
+  });
+
+  it("uses only the host's pinned introduction even if the pool contains another valid task", async () => {
+    seasons.getSeasonById.mockResolvedValue(season({ config: { iee: { ...iee, events: ["timed", "photo"], firstRollEvent: "photo" } } }));
+    dbFake.txReads.push([{ status: "active" }], [], [], [{ ...photo, id: "other", key: "timed" }, photo]);
+    vi.spyOn(Math, "random").mockReturnValueOnce(0);
+    await rollNewGame("sp-1");
+    expect(dbFake.writes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ eventKey: "photo" }));
+    vi.restoreAllMocks();
+  });
+
+  it.each(["retired", "outside"])("never substitutes a timed task for an unavailable pin %s", async (firstRollEvent) => {
+    seasons.getSeasonById.mockResolvedValue(season({ config: { iee: { ...iee, firstRollEvent } } }));
+    dbFake.txReads.push([{ status: "active" }], [], [], [photo]);
+    await expect(rollNewGame("sp-1")).resolves.toMatchObject({ rollId: "roll-1" });
+    expect(dbFake.writes).not.toHaveBeenCalled();
+  });
+
+  it("does not announce an assignment that failed to commit", async () => {
+    dbFake.txReads.push([{ status: "active" }], [], [], [photo]);
+    const announce = vi.fn();
+    eventsInfra.logEvent.mockImplementationOnce(async (_entry, transaction) => {
+      transaction.afterCommit.push(announce);
+    });
+    dbFake.commit.mockImplementationOnce(() => { throw new Error("rollback"); });
+    await expect(rollNewGame("sp-1")).rejects.toThrow("rollback");
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  it("does not assign a challenge when the game cannot start", async () => {
+    dbFake.txReads.push([{ status: "active" }], [], [], [photo]);
+    pick.startNextGame.mockRejectedValueOnce(new Error("start failed"));
+    await expect(rollNewGame("sp-1")).rejects.toThrow("start failed");
+    expect(dbFake.writes).not.toHaveBeenCalled();
+    expect(eventsInfra.logEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...iee, enabled: false },
+    { ...iee, challengeOnFirstRoll: false },
+    { ...iee, events: [] },
+    { enabled: true, events: ["photo"] },
+  ])("leaves an unconfigured roll untouched with %o", async (settings) => {
+    seasons.getSeasonById.mockResolvedValue(season({ config: { iee: settings } }));
+    await expect(rollNewGame("sp-1")).resolves.toMatchObject({ rollId: "roll-1" });
+    expect(dbFake.tx.select).not.toHaveBeenCalled();
+    expect(dbFake.writes).not.toHaveBeenCalled();
+  });
+
+  it("allows the game to start if all templates are retired", async () => {
+    dbFake.txReads.push([{ status: "active" }], [], [], []);
+    await expect(rollNewGame("sp-1")).resolves.toMatchObject({ rollId: "roll-1" });
+    expect(eventsInfra.logEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ eventType: "game_rolled" }));
+    expect(dbFake.writes).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a replacement after an approved reroll as a first draw", async () => {
+    dbFake.txReads.push([{ status: "active" }], [{ status: "rerolled" }], [], [photo]);
+    await expect(rollNewGame("sp-1")).resolves.toMatchObject({ rollId: "roll-1" });
+    expect(dbFake.writes).not.toHaveBeenCalled();
+  });
+
+  it.each(["returned", "later"])("skips a %s game", async (kind) => {
+    if (kind === "returned") {
+      picker.next = { kind: "returned" };
+      picker.started = { rollId: "roll-1", game: HADES, returned: true, choice: null };
+    } else {
+      players.getSeasonPlayerById.mockResolvedValue(seasonPlayer({ rollSeq: 1 }));
+    }
+    await expect(rollNewGame("sp-1")).resolves.toMatchObject({ rollId: "roll-1" });
+    expect(dbFake.tx.select).not.toHaveBeenCalled();
+    expect(dbFake.writes).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [[], "gameParticipantNotFound"],
+    [[{ status: "withdrawn" }], "gamePlayerNotActive"],
+  ] as const)("rechecks the participant under lock and refuses %s", async (rows, code) => {
+    dbFake.txReads.push([...rows]);
+    await expect(rollNewGame("sp-1")).rejects.toMatchObject({ code });
+    expect(pick.startNextGame).not.toHaveBeenCalled();
+    expect(dbFake.writes).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["rolled", "gameAlreadyHaveRoll"],
+    ["in_progress", "gameAlreadyHaveRoll"],
+    ["choice", "ieeDecisionPending"],
+  ])("rejects a second draw if a concurrent %s appeared before the lock", async (status, code) => {
+    dbFake.txReads.push([{ status: "active" }], [{ status }]);
+    if (status === "choice") ieeDecisions.hasPendingDecision.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(rollNewGame("sp-1")).rejects.toMatchObject({ code });
+    expect(pick.startNextGame).not.toHaveBeenCalled();
+    expect(dbFake.writes).not.toHaveBeenCalled();
+    expect(eventsInfra.logEvent).not.toHaveBeenCalled();
   });
 });

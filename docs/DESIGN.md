@@ -196,9 +196,10 @@ history and the request show the list alone.
 **Objects on the board** (wave D, spec §6.18) are drawn where the cell is: on
 the grid tile a 20px marker — the item's glyph in a clipped square frame,
 amber, red for a cursed item — sits at the top right, before the occupants
-count; the list row shows it at 24px before the avatars, and the dashboard's
-track at 16px in the cell's top-left corner, its tooltip naming the object
-and its owner. The marker is the
+count. The list row shows it at 24px before the avatars. On the map in HQ
+and on the public board, a separate button beside the cell carries a 16px
+icon and opens the objects at that stop with their rules and owners.
+The marker is the
 one place `IeeIcon` appears outside the tuning surfaces: a board cell has no
 room for a tile, and the marker only says something stands there. The cell's
 modal introduces it properly — `MapPinIcon` and "Object on the cell" in the
@@ -246,6 +247,14 @@ status colour outside 1.2 dilutes the four that already carry meaning.
 
 ### Season catalog rows (wizard, "Items & Effects")
 
+Start with totals for enabled items, enabled effects and entries attached for
+grants. Keep presets and season rules in separate disclosures. A single
+search and the kind, status and pack filters apply to both pools. Stack the
+pools on narrow screens. Show the eligible count on the add button. Adding
+matches keeps current revisions and tuning, and skips handouts. An individual
+switch can still opt a handout into drops. Each pool also has its own bulk
+controls scoped to the visible results.
+
 One row per library entry, in the pool it drops from. The `Switch` means
 **drops from the wheel**; an entry attached only because another hands it out
 stays switched off and says so on a `text-dim` mono line with a `LinkIcon`
@@ -259,7 +268,10 @@ a block). A newer revision is offered under the rule text as an
 (below), and a small `hud-btn` with `ArrowPathIcon` to switch — the old text stays
 visible above it until the admin does. An entry the library no longer offers
 keeps its row with a `text-dim` note; once detached, its switch is disabled.
-The season-wide limits sit in their own `hud-card` above the pools.
+Only enabled entries offer advanced tuning. Keep each drop table folded
+until requested. Filtering changes which entries are visible while the
+probabilities still describe the entire pool. Discard a simulation when the
+distribution changes.
 
 Switching a pinned revision is never silent: the newer-revision block lists
 **what changes** — name, rule text, flavor, character, rarity, usage, duration,
@@ -267,12 +279,14 @@ stacking, tags, power — each as `old` (dim, struck through) → `new`
 (`components/admin/RevisionDiff.tsx`), and the revision picker in the advanced
 row opens the same list in a `Modal` before anything is switched.
 
-Under each pool, the **drop table**: one line per slice — the entry's icon and
-name, an amber bar, its share as an `ammo-counter`, and after "Simulate 1000
-spins" the observed share beside it in `text-dim`. The mono line under the
-table says how many spins ran and the largest gap from the table, `military`
-"within chance" when every slice is within four standard deviations of its
-share and `danger` when chance does not explain it.
+Under each pool, **Drop chances** identifies the cell type and sample player
+(cell 20 after 10 moves). Show each outcome's calculated **Chance** with an
+amber bar. Explain beside **Simulate 1000 draws** that the test awards nothing
+and leaves the season unchanged. The **In test** column adds the observed
+percentage and count out of 1000. Above the rows, report the largest gap in
+percentage points and whether the results fall within expected random
+variation. If nothing is eligible, explain the usual points award and omit
+the test.
 
 ### Constructor (`/admin/catalog`, admin only)
 
@@ -373,6 +387,11 @@ last two appearing as tabs only while one is open (`Pack: <name>`,
   screens, controls disabled, an `amber` notice strip with `LockClosedIcon`,
   and "Copy to my pack" as the way to change it.
 
+The constructor preview uses the chosen language for both the rule and
+the usage metadata. For reactions, explain the window after the dice and
+omit the manual use button. A target filter takes precedence over a generic
+target label.
+
 A player card shows the entry's hand-written **flavor** line under its rule
 text, `italic text-zinc-400`; it is never the rule text and never says what the
 entry does.
@@ -381,15 +400,188 @@ entry does.
 
 ## 5. Data Display
 
+### Between seasons
+
+Home and the public board, standings, feed and rules share `SeasonMissing`
+when there is no active season. Use a single card with a short, left-aligned
+message and a fading Pine Pass illustration on the right, above the copy on
+narrow screens. Lead with the paused season or, failing that, the latest
+public results. Link directly to that season and offer All seasons as a
+secondary link. With no public seasons, offer the player directory alone.
+
+In HQ, keep the action **inside** `EmptyState`, centred one rem below the
+message. Link to Seasons when there is no active run and to the season's
+board when the viewer is outside its roster.
+
+### Player HQ
+
+The player strip combines season, identity, status, rank, counters and
+progress. Put pending decisions above the current game. Use one game card
+for reveal and return, with the cover slightly tilted on wide screens.
+Keep text and controls flat. Show the conditions and their source on the
+card and in the pass dialog. At narrow widths, move secondary metadata
+into Details and keep the four actions in a two-column grid.
+
+Place `InventoryLauncher`, `FieldWatch` and challenges beside the current
+game, stacking them below it on narrow screens. Keep the viewer first in
+`FieldWatch`. For an active runner, show the nearest active runner ahead,
+then the closest behind and anyone active on the same cell. Break ties
+and fill the remaining rows in standings order. Use cell numbers for
+these comparisons, including on loop boards. Each row
+shows a public game or status, cell number and, for other runners, the
+signed difference from the viewer's cell. Selecting a row opens the map
+and follows that runner.
+
+Give `RouteField` the full width below these columns, before both histories.
+The current cell number and public board link stay visible when folded.
+A confirmed move temporarily expands the field and then restores the
+player's preference.
+
+On linear runs with checkpoints enabled, keep the next target and distance
+visible even when HQ collapses the field. A trophy marks a checkpoint and
+a check mark identifies an earned one. Watching another runner keeps the
+viewer's own progress. Spectators see the route without personal progress.
+Offer one checkpoint at a time below the current game. Show the proof rule,
+time limit and reward before acceptance. A confirmed skip closes only that
+offer. An unanswered offer never disables the game controls.
+
+When a run uses route chapters, show the next landscape, one short scene
+and the preferred challenge category alongside the distance. Use the same
+landscape on the actual offer. Mark a local match only when it is offered.
+Keep the second choice equally actionable. A check records a crossing.
+An outlined stamp with the biome symbol marks an approved chapter task.
+Name the region and its stamp in accessible map controls.
+
+Below the field, show the owner's pass goal with a compact segmented bar.
+Combine highlights from the same game result into one card. A positive
+distance record opens the map at the final landing. Keep each card visible
+after a retreat and stop prompting for goals after the runner finishes.
+
+Show the title and time limit of a pinned opener before the first draw.
+The host preview should show the choices left after that opener.
+
+Show same-game matches below the assignment only when there are matches.
+Distinguish a draw from a pass. Neither implies online presence. Show two
+runners first, prioritising authors with tips. Keep each tip collapsed
+to avoid spoilers. Put the audience next to the editor in the owner's
+history. Label general chat actions clearly, preserve unsent text and
+require an explicit send. Drafts may include the title only as game data.
+
+Place challenges returned for revision first in HQ. Show the judge's note
+on the card and next to the editable previous answer. Keep the final reject
+action separate from the request for changes in the moderation queue.
+
+#### Inventory and mood
+
+`InventoryLauncher` shows the chosen portrait and separate item and effect
+counts. Open a dedicated modal with the full figure beside the mood meter
+and hero picker. Keep the close button in a sticky header. Square slots
+show held items with charge counters. Hexagons, polarity and remaining
+duration identify active effects. Selecting a slot updates the detail card.
+Only a separate action can use an item. Explain timing and other restrictions
+beside disabled actions.
+
+Other participants can inspect a player's inventory from the HQ roster, a
+map token, a cell, the board roster, the player's profile or the target
+picker. Load the snapshot on open and offer a refresh button. Show the
+player's avatar, name, cell, mood and a read-only label. Keep the same
+item slots, charges, effect durations and rule cards as the owner's view.
+Keep hero selection, item controls and the source of an effect private.
+
+The server checks both memberships in the active season on every read.
+Players still competing and finishers may inspect one another when items
+and effects are enabled. If drops are private, hide held items and their
+count and keep active effects visible. Targeting restrictions apply to
+using an item. Keep the inspection button separate from the action in
+each target row, including protected players. Closing a preview returns
+to the picker with the original item still selected.
+
+The three original heroes are Mechanic, Pilot and Fox. Each sheet in
+`public/mascots/<hero>.webp` holds five equal full-body poses in 2:3 frames,
+ordered left to right from Agony through Miserable, Calm and Happy to
+Overjoyed. Crop the same art for the small portraits. Use Calm for all
+three picker buttons. The cosmetic choice stays local to the user and
+device.
+
+Subtract the number of negative active effects from the number of positive
+ones and clamp the result to −2 through +2. Ties and an empty effects list
+give Calm. Held items have no direct influence. Show both actual counts,
+the mood name and the selected step on the accessible five-step meter.
+
+### Season memories
+
+After a finish or season close, show one season at a time in the profile.
+Use the trophy only for a recorded finish. Use a flag for the last known
+cell otherwise. Keep the short route and game list visible, with native
+disclosures for longer histories. Keep personal milestones, stamps, highlights,
+approved challenges and personal beacon credit on the owner's view.
+
 ### Tables
 
 `hud-card p-4 overflow-x-auto` wrapper, `thead text-dim text-left border-b border-[#3d3d34]`, rows `border-b border-[#2a2a22]`, cells `p-2`, mono for numbers (`ammo-counter`). Badges inside cells use `Badge`.
 
 ### Board
 
-Cells `w-8 h-8 border [clip-path:polygon(4px_0,…)]` with `typeBg` (`bonus emerald`, `penalty red`, `teleport violet`, `event sky`, `start zinc-600 border-amber`). Strip bar `h-2 flex clip 3px`.
+The public board has four tabs. **Map** opens the whole field by default.
+**Sectors** shows one illustrated stretch at a time. **Grid** and **Line**
+provide compact views. Keep the active button amber and remember the
+choice in the browser.
 
-The adventure view opens on a numbered route laid over one landscape at a time. Each sector has up to six keyboard-accessible stops. The terrain, route line, markers and travelling token share the coordinate system of the artwork. Keep the road clear under the plates. Occupants sit above a stop, and a placed object has its own marker. The sector picker covers the whole course. Inspecting a cell takes precedence over following a traveller.
+#### Map and route planning
+
+HQ and Map use the same `RouteField`. Lay out one continuous numbered
+route in alternating rows over a subdued topographic background. Fit the
+columns to the available width at each of three scales. Scroll vertically
+inside the field. Left and right keys follow cell order, while up and down
+move between rows. Show biome names and cell ranges below the field.
+
+Following a runner centres their token and shows their cell and current
+public game. Provide a shortcut back to the viewer. Keep the cell number,
+occupant token and object marker independently actionable. For shared
+cells, add the number of extra runners beside the avatar.
+
+Let the viewer flag a private goal on the field or in cell details. Save
+it locally per season and player so HQ and Map share the marker. Draw
+the forward distance from the followed runner in solid amber, wrapping
+only on loop boards. Use dashed violet links for teleports. Call out
+penalties and backward teleports along the way. Only landing on a cell
+triggers its rule.
+
+Draw an available bypass as a solid sky-blue branch, with a matching text
+hint above the map. Label both cells by type, position and base dice total.
+Repeat the trade in the pass dialog. Begin each report on the main path
+and allow only one of a bypass or a tactical stop. The map follows the
+selected runner. Only the player's own pass form can commit a choice.
+
+Give each expedition site a cell number and a keyboard-accessible map
+marker. Pair a muted scene with its discovery condition, an amber active
+scene with a labelled progress bar and a restored scene with an emerald
+completion badge. Show the real number of contributors even beyond the
+target. In HQ, reveal the task, timer, proof and reward before acceptance.
+Link an accepted task and its site in both directions. Keep personal
+contribution marks in the owner's view. Visitors can revisit completed
+landmarks from the season journey.
+
+On checkpoint offers, pair the category name with a sky, amber or emerald
+badge for Discovery, Mastery or Community. Leave unclassified tasks unbadged.
+Keep technical replacement requests in a separate dialog with the reason's
+visibility and the cost of the swap next to the confirmation.
+
+The optional **dice preview** shows where one passed game could end.
+Enumerate the season's possible dice totals, add the runner's positive
+balance when enabled, respect the finish or loop and apply the first
+landing's movement rule once. For a pinned goal, show totals that reach
+it and any intermediate landing. These are possibilities without odds.
+Player effects, reactions and placed objects can change the outcome.
+Only the server resolves a move.
+
+#### Compact views
+
+Grid cells use `w-8 h-8 border [clip-path:polygon(4px_0,…)]` with `typeBg` (`bonus emerald`, `penalty red`, `teleport violet`, `event sky`, `start zinc-600 border-amber`). Strip bar `h-2 flex clip 3px`.
+
+#### Sectors
+
+`AdventureMap` lays the numbered route over one landscape at a time. Each sector has up to six keyboard-accessible stops. The terrain, route line, markers and travelling token share the coordinate system of the artwork. Keep the road clear under the plates. Occupants sit above a stop, and a placed object has its own marker. The sector picker covers the whole course. Inspecting a cell takes precedence over following a traveller.
 
 Give each stop separate targets for its number, occupants and placed objects. The number opens the configured landing rule. A token opens the players at that stop and their public current games. The object marker opens the rules and owners of all objects at that stop. Selecting the landscape or its caption opens a short description and the list of local stops. The map guide explains a turn, lists the symbols used on this board and links to the current season's rules. On narrow maps, keep these targets reachable by touch. On close, return keyboard focus to the originating marker, or its stop if the marker has moved.
 
@@ -397,7 +589,9 @@ Use broad, poster-like shapes, a distinct palette and one large landmark per bio
 
 Hosts select the setting and route when creating a season and can revisit them in the Board step. Expedition has a pass, quarry, reed marsh and lock gates. Fantasy has an ancient grove, dwarven forge, moonlit mire and citadel. Automatic selection follows the game's mandatory categories. The route template controls which biomes the player visits, their order, relative lengths and maximum stops per sector. Show the resulting cell ranges in the editor using the same allocation as the board.
 
-Only a committed journey moves a token. Walks follow the numbered stops, including reverse movement and loops. A teleport or push can change position immediately. An interrupted move, protected landing and private prize take their feedback from the server. Reduced motion and the skip control show the result immediately. [Implementation plan and art direction](./ADVENTURE_MAP_PLAN.md)
+#### Confirmed movement
+
+Map and Sectors share `useRoutePlayback`. Only a committed journey moves a token. Walks follow the numbered stops, including reverse movement and loops. A teleport or push can change position immediately. An interrupted move, protected landing and private prize take their feedback from the server. Reduced motion and the skip control show the result immediately. [Implementation plan and art direction](./ADVENTURE_MAP_PLAN.md)
 
 ### Stat
 

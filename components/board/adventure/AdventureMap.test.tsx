@@ -142,6 +142,22 @@ describe("adventure map", () => {
     expect(screen.getByRole("status").textContent).not.toContain(t.board.adventure.absorbed);
   });
 
+  it("finishes once when skipping the last frame and retires the result when the player moves on", async () => {
+    vi.useFakeTimers();
+    const done = vi.fn();
+    const short = { ...move, to: 3, segments: [{ kind: "walk" as const, from: 2, to: 3, steps: 1 }] };
+    const view = render(scene({ journey: short, onJourneyComplete: done }));
+    await act(() => vi.advanceTimersByTimeAsync(90));
+    expect(screen.getByRole("status").textContent).toContain(t.board.adventure.absorbed);
+    fireEvent.click(screen.getByRole("button", { name: t.board.adventure.skip }));
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(done).toHaveBeenCalledExactlyOnceWith(short.id);
+    view.rerender(scene({ players: [{ ...player, position: short.to }] }));
+    expect(screen.getByRole("status").textContent).toContain(t.board.adventure.absorbed);
+    view.rerender(scene({ players: [{ ...player, position: short.to + 1 }] }));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("lets a traveller cross a sector boundary and finishes without user input", async () => {
     const done = vi.fn();
     vi.useFakeTimers();

@@ -73,6 +73,19 @@ afterEach(() => {
 });
 
 describe("matchSeasonPlayer", () => {
+  it("listens for other runners' passes only while there are undiscovered sites", () => {
+    const pass = boardEvent({ eventType: "game_passed", seasonPlayerId: "p2" });
+    expect(matchSeasonPlayer("p1", true)(pass)).toBe(false);
+    expect(matchSeasonPlayer("p1", true, true)(pass)).toBe(true);
+    expect(matchSeasonPlayer("p1", true, true)(boardEvent({ eventType: "game_dropped", seasonPlayerId: "p2" }))).toBe(false);
+  });
+  it("refreshes the lighthouse on peer approvals without including other peer activity", () => {
+    const approval = boardEvent({ eventType: "event_approved", seasonPlayerId: "p2" });
+    expect(matchSeasonPlayer("p1")(approval)).toBe(false);
+    expect(matchSeasonPlayer("p1", true)(approval)).toBe(true);
+    expect(matchSeasonPlayer("p1", true)(boardEvent({ eventType: "event_submitted", seasonPlayerId: "p2" }))).toBe(false);
+  });
+
   it("accepts season-wide events and its own player", () => {
     const match = matchSeasonPlayer("p1");
     expect(match(boardEvent({ seasonPlayerId: null }))).toBe(true);
@@ -81,6 +94,21 @@ describe("matchSeasonPlayer", () => {
 
   it("rejects another player's event", () => {
     expect(matchSeasonPlayer("p1")(boardEvent({ seasonPlayerId: "p2" }))).toBe(false);
+  });
+
+  it("only refreshes the participants involved in an item use or transfer", () => {
+    const involved = (event: BoardEventBroadcast) =>
+      ["holder", "rival", "spectator"].filter((id) => matchSeasonPlayer(id)(event));
+    const target = { targetSeasonPlayerId: "rival" };
+    const transfer = { fromSeasonPlayerId: "holder" };
+    expect(involved(boardEvent({ seasonPlayerId: "holder", eventType: "item_used", payload: target })))
+      .toEqual(["holder", "rival"]);
+    expect(involved(boardEvent({ seasonPlayerId: "rival", eventType: "item_moved", payload: transfer })))
+      .toEqual(["holder", "rival"]);
+    expect(involved(boardEvent({ seasonPlayerId: "holder", eventType: "item_used", payload: { targetSeasonPlayerId: null } })))
+      .toEqual(["holder"]);
+    expect(involved(boardEvent({ seasonPlayerId: "spectator", payload: { ...target, ...transfer } })))
+      .toEqual(["spectator"]);
   });
 });
 
@@ -116,6 +144,19 @@ describe("SeasonLiveRefresh", () => {
       vi.advanceTimersByTime(1000);
     });
     expect(screen.getByText(labels.updated)).toBeTruthy();
+  });
+
+  it("refreshes the recipient's HQ when a targeted item use is the only public event", () => {
+    render(<SeasonLiveRefresh seasonId="s1" debounceMs={1000} matchPlayerId="p1" labels={labels} />);
+    act(() => {
+      rt.fire(seasonRoomName, "board:event", boardEvent({
+        seasonPlayerId: "p2",
+        eventType: "item_used",
+        payload: { targetSeasonPlayerId: "p1" },
+      }));
+      vi.advanceTimersByTime(1000);
+    });
+    expect(refresh.fn).toHaveBeenCalledTimes(1);
   });
 
   it("ignores other players' events when filtered by matchPlayerId", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { startTransition, useActionState, useEffect, useMemo, useState } from "react";
 import { PencilSquareIcon, PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
 import { Badge } from "@/components/ui/Badge";
@@ -11,10 +11,12 @@ import { Switch } from "@/components/ui/Switch";
 import { Textarea } from "@/components/ui/Textarea";
 import { ConfirmButton } from "@/components/admin/ConfirmButton";
 import { EntryDescription } from "@/components/iee/EntryDescription";
-import { FormShell } from "@/components/admin/FormShell";
+import { DebugError } from "@/components/ui/DebugError";
+import { useActionToast } from "@/components/ui/toast";
 import { IeeFilterBar, type ChipGroup } from "@/components/admin/IeeFilterBar";
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
+import { availableIdeaKey, CHALLENGE_IDEAS } from "./challenge-ideas";
 import {
   createEventTemplateAction,
   deleteEventTemplateAction,
@@ -35,12 +37,15 @@ export type EventTemplateRow = {
 
 export type CatalogOption = { key: string; label: string };
 
+type Draft = Pick<EventTemplateRow, "key" | "title" | "descriptionMd" | "reward">;
+type Editor = { kind: "new"; draft?: Draft } | { kind: "edit"; template: EventTemplateRow };
+
 /**
  * Event template CRUD.
  *
  * The reward is edited as three visual fields (points / item / effect), never
  * as a JSON textarea — `docs/DESIGN.md` §1.4. Item and effect come from the
- * hardcoded catalog, so an unknown key cannot be typed in at all.
+ * library, so an unknown key cannot be typed in at all.
  */
 export function EventTemplatesManager({
   templates,
@@ -56,8 +61,7 @@ export function EventTemplatesManager({
   const { t } = useI18n();
   const a = t.iee.admin;
   const e = a.events;
-  const [editing, setEditing] = useState<EventTemplateRow | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [editor, setEditor] = useState<Editor | null>(null);
 
   // Event templates are the one IEE list that is admin-authored and unbounded,
   // so this is where a filter earns its keep rather than merely being present.
@@ -91,11 +95,6 @@ export function EventTemplatesManager({
     },
   ];
 
-  const close = () => {
-    setEditing(null);
-    setCreating(false);
-  };
-
   return (
     <div className="flex flex-col gap-6">
       <div className="hud-card p-4">
@@ -106,10 +105,10 @@ export function EventTemplatesManager({
             </h2>
             <p className="mt-1 max-w-2xl text-xs text-dim">{e.description}</p>
           </div>
-          {!creating && !editing && (
+          {!editor && (
             <button
               type="button"
-              onClick={() => setCreating(true)}
+              onClick={() => setEditor({ kind: "new" })}
               className="hud-btn hud-btn-primary inline-flex items-center gap-1.5 !px-3 !py-1.5 text-xs"
             >
               <PlusIcon className="size-3.5" aria-hidden />
@@ -119,19 +118,60 @@ export function EventTemplatesManager({
         </div>
       </div>
 
-      {(creating || editing) && (
+      {editor ? (
         <div className="hud-card p-4">
           <h3 className="mb-3 font-display text-sm uppercase tracking-widest text-amber">
-            {editing ? format(e.editing, { title: editing.title }) : e.create}
+            {editor.kind === "edit" ? format(e.editing, { title: editor.template.title }) : e.create}
           </h3>
           <TemplateForm
-            key={editing?.id ?? "new"}
-            template={editing}
+            key={editor.kind === "edit" ? editor.template.id : "new"}
+            editor={editor}
             items={items}
             effects={effects}
-            onDone={close}
+            onCreated={() => {
+              setQuery("");
+              setStatus("all");
+              setEditor(null);
+            }}
+            onDone={() => setEditor(null)}
           />
         </div>
+      ) : (
+        <details className="hud-card p-4" open={templates.length === 0}>
+          <summary className="cursor-pointer font-display text-sm uppercase tracking-wider text-amber">
+            {e.ideas.heading}
+          </summary>
+          <p className="mt-2 max-w-2xl text-sm text-zinc-300">{e.ideas.help}</p>
+          <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {CHALLENGE_IDEAS.map(({ key, track, item }) => {
+              const { title, descriptionMd } = e.ideas[key];
+              const reward = items.some((option) => option.key === item) ? { itemKey: item } : { points: 1 };
+              return (
+                <article key={key} className="flex min-w-0 flex-col gap-2 border border-dim/25 bg-black/20 p-3 [overflow-wrap:anywhere]">
+                  <div className="flex flex-wrap gap-2">
+                    <Badge variant={track === "discovery" ? "sky" : track === "mastery" ? "amber" : "emerald"}>
+                      {t.iee.challengeTracks[track]}
+                    </Badge>
+                    {key === "gg_first_move" && <Badge variant="military">{e.ideas.opening}</Badge>}
+                  </div>
+                  <h3 className="font-display uppercase tracking-wide text-zinc-100">{title}</h3>
+                  <EntryDescription tone="dense">{descriptionMd}</EntryDescription>
+                  <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 text-sm text-zinc-300">
+                    {a.columns.reward}
+                    <RewardCells reward={reward} items={items} effects={effects} none={e.noReward} />
+                  </div>
+                  <button type="button" className="hud-btn min-h-11 text-sm"
+                    aria-label={format(e.ideas.useTitle, { title })}
+                    onClick={() => setEditor({
+                      kind: "new", draft: { key: availableIdeaKey(key, templates), title, descriptionMd, reward },
+                    })}>
+                    {e.ideas.use}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </details>
       )}
 
       {templates.length > 1 && (
@@ -226,10 +266,7 @@ export function EventTemplatesManager({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setCreating(false);
-                          setEditing(tpl);
-                        }}
+                        onClick={() => setEditor({ kind: "edit", template: tpl })}
                         className="hud-btn inline-flex items-center gap-1 !px-2 !py-1 text-[11px]"
                         aria-label={e.edit}
                         title={e.edit}
@@ -320,47 +357,59 @@ function RewardCells({
 }
 
 function TemplateForm({
-  template,
+  editor,
   items,
   effects,
+  onCreated,
   onDone,
 }: {
-  template: EventTemplateRow | null;
+  editor: Editor;
   items: CatalogOption[];
   effects: CatalogOption[];
+  onCreated: () => void;
   onDone: () => void;
 }) {
   const { t } = useI18n();
   const e = t.iee.admin.events;
   const f = e.fields;
+  const template = editor.kind === "edit" ? editor.template : null;
+  const initial = editor.kind === "edit" ? editor.template : editor.draft;
   const [requiresProof, setRequiresProof] = useState(template?.requiresProof ?? true);
+  const [state, submit, pending] = useActionState(template ? updateEventTemplateAction : createEventTemplateAction, {});
+  useActionToast(state);
+  useEffect(() => {
+    if (state.ok && !template) onCreated();
+  }, [state.ok, template, onCreated]);
 
   return (
-    <FormShell
-      action={template ? updateEventTemplateAction : createEventTemplateAction}
-      submitLabel={e.save}
-    >
+    <form className="flex flex-col gap-3" onSubmit={(event) => {
+      // Keep the host's changes if validation fails, including any reward selects.
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      startTransition(() => submit(data));
+    }}>
       {template && <input type="hidden" name="id" value={template.id} />}
       <input type="hidden" name="requiresProof" value={requiresProof ? "true" : "false"} />
 
       <div className="grid gap-3 sm:grid-cols-2">
         {!template && (
           <Field label={f.key} hint={f.keyHint}>
-            <Input name="key" required pattern="[a-z0-9_]{3,64}" placeholder="screenshot_of_the_day" />
+            <Input name="key" defaultValue={initial?.key ?? ""} required pattern="[a-z0-9_]{3,64}" placeholder="screenshot_of_the_day" />
           </Field>
         )}
         <Field label={f.title}>
-          <Input name="title" required defaultValue={template?.title ?? ""} maxLength={120} />
+          <Input name="title" defaultValue={initial?.title ?? ""} autoFocus={editor.kind === "new" && !!editor.draft} required minLength={3} maxLength={120} />
         </Field>
       </div>
 
       <Field label={f.description} hint={f.descriptionHint}>
         <Textarea
           name="descriptionMd"
+          defaultValue={initial?.descriptionMd ?? ""}
           required
           rows={4}
+          minLength={10}
           maxLength={4000}
-          defaultValue={template?.descriptionMd ?? ""}
         />
       </Field>
 
@@ -368,14 +417,14 @@ function TemplateForm({
         <Field label={f.rewardPoints}>
           <Input
             name="rewardPoints"
+            defaultValue={initial?.reward.points ?? ""}
             type="number"
             min={0}
             max={1000}
-            defaultValue={template?.reward.points ?? ""}
           />
         </Field>
         <Field label={f.rewardItem}>
-          <Select name="rewardItemKey" defaultValue={template?.reward.itemKey ?? ""}>
+          <Select name="rewardItemKey" defaultValue={initial?.reward.itemKey ?? ""}>
             <option value="">{f.rewardNone}</option>
             {items.map((o) => (
               <option key={o.key} value={o.key}>
@@ -385,7 +434,7 @@ function TemplateForm({
           </Select>
         </Field>
         <Field label={f.rewardEffect}>
-          <Select name="rewardEffectKey" defaultValue={template?.reward.effectKey ?? ""}>
+          <Select name="rewardEffectKey" defaultValue={initial?.reward.effectKey ?? ""}>
             <option value="">{f.rewardNone}</option>
             {effects.map((o) => (
               <option key={o.key} value={o.key}>
@@ -400,10 +449,10 @@ function TemplateForm({
         <Field label={f.deadline} hint={f.deadlineHint}>
           <Input
             name="defaultDeadlineHours"
+            defaultValue={template?.defaultDeadlineHours ?? ""}
             type="number"
             min={1}
             max={8760}
-            defaultValue={template?.defaultDeadlineHours ?? ""}
           />
         </Field>
         <div className="pb-1">
@@ -415,9 +464,20 @@ function TemplateForm({
         </div>
       </div>
 
-      <button type="button" onClick={onDone} className="hud-btn self-start !px-3 !py-1.5 text-xs">
-        {e.cancel}
-      </button>
-    </FormShell>
+      {state.error && (
+        <div>
+          <p role="alert" className="text-sm text-red-300">{state.error}</p>
+          <DebugError debug={state.debug} title="event template" />
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="hud-btn hud-btn-primary" disabled={pending}>
+          {pending ? "…" : e.save}
+        </button>
+        <button type="button" onClick={onDone} className="hud-btn" disabled={pending}>
+          {e.cancel}
+        </button>
+      </div>
+    </form>
   );
 }

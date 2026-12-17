@@ -72,6 +72,10 @@ describe("IeeConfigSchema — season-level bounds", () => {
     const parsed = IeeConfigSchema.parse({});
     expect(parsed.catchUp).toEqual(DEFAULT_SEASON_CONFIG.iee.catchUp);
     expect(parsed.events).toEqual([]);
+    expect(parsed.challengeOnFirstRoll).toBe(false);
+    expect(parsed.milestones).toBe(false);
+    expect(parsed.tacticalStops).toBe(false);
+    expect(parsed.lighthouse).toBe(false);
     expect(parsed).toMatchObject({
       maxActiveEffectsPerPlayer: null,
       tagLimits: {},
@@ -82,7 +86,22 @@ describe("IeeConfigSchema — season-level bounds", () => {
   });
 
   it("lets events be enumerated", () => {
+    expect(IeeConfigSchema.parse({ tacticalStops: true, lighthouse: true })).toMatchObject({
+      tacticalStops: true, lighthouse: true,
+    });
+    expect(IeeConfigSchema.parse({ milestones: true }).milestones).toBe(true);
+    expect(IeeConfigSchema.parse({ challengeOnFirstRoll: true }).challengeOnFirstRoll).toBe(true);
     expect(IeeConfigSchema.parse({ events: ["e1", "e2"] }).events).toEqual(["e1", "e2"]);
+  });
+
+  it("keeps categories optional for existing seasons and checks every assigned category", () => {
+    const events = ["photo", "speedrun", "tip", "free"];
+    const challengeTracks = { photo: "discovery", speedrun: "mastery", tip: "community" };
+    expect(IeeConfigSchema.parse({ events })).not.toHaveProperty("challengeTracks");
+    expect(IeeConfigSchema.parse({ events, challengeTracks }).challengeTracks).toEqual(challengeTracks);
+    for (const invalid of [{ photo: "other" }, { tip: "" }, { "": "mastery" }, ["mastery"]]) {
+      expect(IeeConfigSchema.safeParse({ events, challengeTracks: invalid }).success).toBe(false);
+    }
   });
 
   // Stage 1 kept the season's pool in the config; the season catalog holds it

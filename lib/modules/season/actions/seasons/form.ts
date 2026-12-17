@@ -106,6 +106,7 @@ export function parseSeasonSettingsForm(formData: FormData): {
         ...map,
         size: parseIntOr("board_size", 40),
         loop: parseBool("board_loop", false),
+        ...(parseBool("board_bypasses", false) ? { bypasses: true } : {}),
         bonusCount: parseIntOr("board_bonusCount", 4),
         penaltyCount: parseIntOr("board_penaltyCount", 4),
         teleportCount: parseIntOr("board_teleportCount", 2),
@@ -118,7 +119,11 @@ export function parseSeasonSettingsForm(formData: FormData): {
         allowed: parseBool("rerolls_allowed", true),
         limitPerGame: parseIntOr("rerolls_limitPerGame", 1),
         requireApproval: parseBool("rerolls_requireApproval", true),
+        ...(parseBool("rerolls_technicalReplacements", false) ? { technicalReplacements: true } : {}),
       },
+      ...(formData.has("moderation_completionRequireApproval")
+        ? { moderation: { completionRequireApproval: parseBool("moderation_completionRequireApproval", false) } }
+        : {}),
       rules: { mode: rulesMode },
       // One JSON field rather than dozens of flattened inputs: `tagLimits` is
       // keyed by tag, so its shape is not known at compile time. The admin

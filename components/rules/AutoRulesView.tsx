@@ -1,4 +1,9 @@
 import type { SeasonConfig } from "@/lib/engine/types";
+import { milestonePositions, routeChapters } from "@/lib/engine/board/milestones";
+import { expeditionLocations } from "@/lib/engine/board/expedition";
+import { landscapes } from "@/components/board/adventure/layout";
+import { BiomeIcon } from "@/components/board/adventure/BiomeIcon";
+import { tacticalStopsEnabled } from "@/lib/engine/board/tactical-stops";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
 import type { Locale } from "@/lib/i18n/config";
 import { EntryDescription } from "@/components/iee/EntryDescription";
@@ -49,6 +54,9 @@ export function AutoRulesView({ season, config, t, locale, entries, pool, boardC
   // it cannot describe a season that is not the one being played. Entries
   // attached only because another hands them out do not drop: not listed.
   const iee = config.iee;
+  const milestones = milestonePositions(config);
+  const chapters = routeChapters(config);
+  const sites = expeditionLocations(config);
   const ieeRows = Object.entries(pool)
     .filter(([, entry]) => entry.enabled)
     .flatMap(([key, entry]) => {
@@ -162,6 +170,12 @@ export function AutoRulesView({ season, config, t, locale, entries, pool, boardC
               {config.rerolls.allowed ? format(rt.rerollsOn, { limit: String(config.rerolls.limitPerGame) }) : rt.rerollsOff}
             </p>
           </div>
+          {config.rerolls.technicalReplacements && (
+            <div className="mt-3 border-l-2 border-amber/60 pl-3">
+              <h4 className="font-display text-sm uppercase tracking-wide text-amber">{rt.technicalReplacements}</h4>
+              <p className="mt-1 text-base leading-snug text-zinc-300">{rt.technicalReplacementsRule}</p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -198,6 +212,14 @@ export function AutoRulesView({ season, config, t, locale, entries, pool, boardC
           {!config.board.loop && <div className="bg-amber" style={{ flex: 1 }} />}
         </div>
         <p className="mt-2 font-mono text-[11px] text-dim">Distribution: {config.board.distribution} • {config.board.loop ? rt.loopHintActive : rt.loopHintLinear}</p>
+        {config.board.bypasses && !config.board.loop && (
+          <div className="mt-4 space-y-1.5 border-l-2 border-amber/60 pl-3 text-base leading-snug text-zinc-300">
+            <h4 className="font-display text-sm uppercase tracking-wide text-amber">{rt.bypasses}</h4>
+            <p>{rt.bypassesRule}</p>
+            <p>{rt.bypassesWhen}</p>
+            {tacticalStopsEnabled(config) && <p>{rt.bypassesStop}</p>}
+          </div>
+        )}
       </div>
 
       <div className="hud-card p-5">
@@ -271,6 +293,58 @@ export function AutoRulesView({ season, config, t, locale, entries, pool, boardC
             </li>
           ))}
         </ol>
+        {iee.enabled && iee.challengeOnFirstRoll && iee.events.length > 0 && (
+          <p className="mt-3 border-l-2 border-amber pl-3 text-sm leading-relaxed text-zinc-200">
+            {rt.ieeFirstRoll}
+          </p>
+        )}
+        {milestones.length > 0 && (
+          <p className="mt-3 border-l-2 border-amber pl-3 text-sm leading-relaxed text-zinc-200">
+            {format(rt.ieeMilestones, { positions: milestones.join(", ") })}
+          </p>
+        )}
+        {chapters.length > 0 && (
+          <div className="mt-3 space-y-2 border-l-2 border-amber pl-3 text-base text-zinc-200">
+            <p>{rt.ieeChapters}</p>
+            <p>{t.board.milestones.stampRule}</p>
+            <ol className="flex flex-wrap gap-2">
+              {chapters.map(({ theme, position, slot, track }) => {
+                const landscape = landscapes[theme][slot];
+                return (
+                  <li key={position} className="flex items-center gap-2 border border-dim/30 bg-background px-3 py-2">
+                    <BiomeIcon landscape={landscape} className="size-5 shrink-0" />
+                    {format(rt.ieeChapter, {
+                      position, name: t.board.adventure.landscapes[landscape], category: t.iee.challengeTracks[track],
+                    })}
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
+        {sites.length > 0 && (
+          <div className="mt-3 space-y-2 border-l-2 border-amber pl-3 text-base text-zinc-200">
+            <h4 className="font-display text-sm uppercase tracking-wide text-amber">{t.board.expedition.heading}</h4>
+            <ul className="flex flex-wrap gap-2">
+              {sites.map(({ kind, position }) => (
+                <li key={kind} className="border border-dim/30 bg-background px-3 py-2">
+                  {format(rt.expeditionSite, { position, name: t.board.expedition[kind].name })}
+                </li>
+              ))}
+            </ul>
+            <p>{format(rt.expeditionRule, { target: sites[0].target })}</p>
+          </div>
+        )}
+        {tacticalStopsEnabled(config) && (
+          <p className="mt-3 border-l-2 border-amber pl-3 text-sm leading-relaxed text-zinc-200">
+            {t.iee.stops.rule}
+          </p>
+        )}
+        {iee.enabled && iee.lighthouse && (
+          <p className="mt-3 border-l-2 border-amber pl-3 text-sm leading-relaxed text-zinc-200">
+            {t.iee.stops.lighthouseRule}
+          </p>
+        )}
       </div>
 
       {showIee ? (

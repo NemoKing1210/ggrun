@@ -164,7 +164,7 @@ export async function rejectCompletionAction(
 
  export async function approveAllRerollsAction(formData: FormData): Promise<void> {
   const ids = parseIds(formData);
-  await runBulk("reroll_approve", ids, approveRerollRequest, revalidateModeration);
+  await runBulk("reroll_approve", ids, (id) => approveRerollRequest(id, { ordinaryOnly: true }), revalidateModeration);
  }
 
  export async function rejectAllRerollsAction(formData: FormData): Promise<void> {
@@ -176,7 +176,7 @@ export async function rejectCompletionAction(
   await runBulk(
     "reroll_reject",
     ids,
-    (id) => rejectRerollRequest(id, sharedNote),
+    (id) => rejectRerollRequest(id, sharedNote, { ordinaryOnly: true }),
     revalidateModeration,
   );
   log.info("moderation.bulk_reroll_reject_note", {

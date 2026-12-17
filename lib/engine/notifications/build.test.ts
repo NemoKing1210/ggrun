@@ -52,6 +52,36 @@ describe("notification templates", () => {
     expect(buildNotification("player_adjusted", {}).dedupeKey).toBeNull();
   });
 
+  it("links a revision to the player's challenges and dedupes retries of one submission only", () => {
+    const requestId = "challenge-1:2026-03-07T11:00:00.000Z";
+    const input = {
+      seasonId: "s1", seasonPlayerId: "sp1", seasonTitle: "Run 1", requestId,
+      params: { challenge: "No shortcuts" },
+    };
+    const built = buildNotification("challenge_revision", input);
+    expect(built.href).toBe("/dashboard#hq-challenges");
+    expect(built.actions).toEqual([
+      { id: "open_challenges", labelKey: "openChallenges", href: "/dashboard#hq-challenges" },
+    ]);
+    expect(built.params).toEqual({ season: "Run 1", challenge: "No shortcuts" });
+    expect(built.data).toEqual({ seasonId: "s1", seasonPlayerId: "sp1", seasonTitle: "Run 1", requestId });
+    expect(built.dedupeKey).toBe(`challenge:revision:${requestId}`);
+    const next = buildNotification("challenge_revision", {
+      ...input, requestId: "challenge-1:2026-03-07T12:00:00.000Z",
+    });
+    expect(next.dedupeKey).not.toBe(built.dedupeKey);
+    expect(buildNotification("challenge_revision", { seasonId: "s1" }).dedupeKey).toBeNull();
+  });
+
+  it("keeps a second technical request distinct from an earlier ordinary reroll on the same game", () => {
+    const ordinary = buildNotification("reroll_requested", { rollId: "r1", requestId: "req-1" });
+    const technical = buildNotification("reroll_requested", { rollId: "r1", requestId: "req-2", data: { technical: true } });
+    expect(ordinary.titleKey).toBe("rerollRequested");
+    expect(technical.titleKey).toBe("technicalRequested");
+    expect(technical.dedupeKey).not.toBe(ordinary.dedupeKey);
+    expect(buildNotification("reroll_approved", { data: { technical: false } }).titleKey).toBe("rerollApproved");
+  });
+
   it("carries game and moderation context into params and data", () => {
     const built = buildNotification("reroll_rejected", {
       gameTitle: "Doom",

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import {
   ArrowPathIcon,
   ArrowRightIcon,
+  BookOpenIcon,
   ArrowsRightLeftIcon,
   BanknotesIcon,
   BoltIcon,
@@ -9,6 +10,7 @@ import {
   CheckCircleIcon,
   FireIcon,
   FlagIcon,
+  MapIcon,
   MapPinIcon,
   StarIcon,
   TrophyIcon,
@@ -17,13 +19,29 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import RollCard, { type GameSummary } from "@/components/dashboard/RollCard";
-import { InventoryPanel, type PickOffer } from "@/components/dashboard/InventoryPanel";
+import { canInspectPeer } from "@/lib/modules/iee/peer-access";
+import { InventoryLauncher } from "@/components/dashboard/InventoryLauncher";
+import { passRules } from "@/components/board/field/plan";
+import { bypassForPlayer } from "@/lib/engine/board/bypass";
+import type { PickOffer } from "@/components/dashboard/InventoryPanel";
 import { DecisionPanel, type DecisionCard } from "@/components/dashboard/DecisionPanel";
 import { GameChoicePanel, type GameChoiceCard } from "@/components/dashboard/GameChoicePanel";
 import { ReactionPanel, type ReactionWindowCard } from "@/components/dashboard/ReactionPanel";
 import { DecisionsLiveRefresh } from "@/components/realtime/decisions-live";
 import { ChallengesPanel, type ChallengeRow } from "@/components/dashboard/ChallengesPanel";
+import { MilestoneChoice } from "@/components/dashboard/MilestoneChoice";
+import { getMilestoneOffer } from "@/lib/modules/game/service/milestone-offers";
+import { getMilestoneProgress } from "@/lib/modules/season/repository/milestones";
+import { getLighthouseProgress } from "@/lib/modules/season/service/lighthouse";
+import { availableStops } from "@/lib/modules/game/service/tactical-stops";
+import { tacticalStopsEnabled } from "@/lib/engine/board/tactical-stops";
+import { challengeStatus } from "@/lib/engine/iee/challenge-review";
 import { GamesHistory } from "@/components/dashboard/GamesHistory";
+import { SeasonMoments } from "@/components/profile/SeasonMoments";
+import { getPersonalSeasonRecord } from "@/lib/modules/player/service/season-moments";
+import { getExpeditionSites } from "@/lib/modules/game/service/expedition";
+import { expeditionLocations } from "@/lib/engine/board/expedition";
+import { ExpeditionPanel } from "@/components/board/ExpeditionPanel";
 import { LiveBadge, LiveFlash, SeasonLiveRefresh } from "@/components/realtime/season-live";
 import { AvatarBadge } from "@/components/ui/AvatarBadge";
 import { DashboardAdventure } from "@/components/dashboard/DashboardAdventure";
@@ -36,6 +54,7 @@ import { BotBadge } from "@/components/ui/BotBadge";
 import { isBotUsername } from "@/lib/shared/utils/bots";
 import { StatusBadge } from "@/components/ui/status";
 import { getCurrentUser } from "@/lib/infrastructure/auth/session";
+import { getGamePeers, getOwnTips } from "@/lib/modules/player/repository/game-tips";
 import {
   getCatalogPreview,
   getOpenRoll,
@@ -44,9 +63,10 @@ import {
   getPendingCompletionForPlayer,
   getRecentRolls,
 } from "@/lib/modules/catalog/repository";
-import { SeasonConfigSchema } from "@/lib/engine";
+import { canReroll, SeasonConfigSchema } from "@/lib/engine";
 import {
   boardObjectsBySeason,
+  getEventTemplatesByKeys,
   getPlayerEvents,
   listActiveEffects,
   listHeldItems,
@@ -89,19 +109,12 @@ function StatTile({
   icon: React.ComponentType<{ className?: string }>;
 }) {
   return (
-    <div className="hud-card relative overflow-hidden px-3 py-2.5">
-      <div
-        className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber/20 to-transparent"
-        aria-hidden
-      />
-      <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-dim">
-        <Icon className="size-3.5 opacity-60" aria-hidden />
-        {label}
+    <div className="flex h-full min-w-0 flex-col justify-between px-1.5 py-1.5 sm:px-3">
+      <div className="flex items-center gap-1 font-mono text-[10px] uppercase leading-tight text-dim sm:tracking-wide">
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
       </div>
-      <div
-        className={`ammo-counter mt-1 truncate font-display text-lg leading-none ${accent ? "text-amber" : "text-foreground"}`}
-        title={value}
-      >
+      <div className={`ammo-counter mt-1 text-lg leading-none ${accent ? "text-amber" : "text-foreground"}`}>
         {value}
       </div>
     </div>
@@ -143,7 +156,15 @@ export default async function DashboardPage() {
     return (
       <PageContainer>
         <PageHeader title={t.core.dashboard.heading} />
-        <EmptyState>{t.core.dashboard.noActiveSeason}</EmptyState>
+        <EmptyState
+          action={
+            <Link className="hud-btn inline-flex min-h-11 items-center gap-2" href="/seasons">
+              {t.core.nav.seasons}<ArrowRightIcon className="size-4" aria-hidden />
+            </Link>
+          }
+        >
+          {t.core.dashboard.noActiveSeason}
+        </EmptyState>
       </PageContainer>
     );
   }
@@ -163,11 +184,20 @@ export default async function DashboardPage() {
             />
           }
         />
-        <EmptyState>{t.core.dashboard.notInSeason}</EmptyState>
+        <EmptyState
+          action={
+            <Link className="hud-btn inline-flex min-h-11 items-center gap-2" href={`/seasons/${season.slug}/board`}>
+              {t.seasons.overview.viewBoard}<ArrowRightIcon className="size-4" aria-hidden />
+            </Link>
+          }
+        >
+          {t.core.dashboard.notInSeason}
+        </EmptyState>
       </PageContainer>
     );
   }
 
+  const seasonConfig = SeasonConfigSchema.safeParse(season.config);
   const [
     openRoll,
     pendingReroll,
@@ -178,41 +208,58 @@ export default async function DashboardPage() {
     catalogPreview,
     boardPlayers,
     boardRolls,
+    tips,
+    { moments },
   ] = await Promise.all([
     getOpenRoll(seasonPlayer.id),
     getPendingRerollForPlayer(seasonPlayer.id),
     getPendingCompletionForPlayer(seasonPlayer.id),
     getPlayerMoves(seasonPlayer.id, 12),
-    getRecentRolls(seasonPlayer.id, 12),
+    getRecentRolls(seasonPlayer.id, 8),
     getMainBoard(season.id),
     getCatalogPreview(20),
     getLeaderboard(season.id),
     getActiveRolls(season.id),
+    getOwnTips(user.id, season.id),
+    getPersonalSeasonRecord(seasonPlayer.id, !seasonConfig.success || seasonConfig.data.board.loop),
   ]);
-  // A judge's approval of a reroll is a permission the player uses from here.
-  const approvedReroll = openRoll ? await getApprovedRerollForRoll(openRoll.id) : null;
-  // What the games were to be passed with (wave C, spec §6.17): the one in flight and the history's.
-  const rollConditions = await listRollConditions([...(openRoll ? [openRoll.id] : []), ...recentRolls.slice(0, 8).map((r) => r.id)]);
+  const iee = seasonConfig.success ? seasonConfig.data.iee : null;
+  const beforeFirstDraw = !openRoll && !recentRolls.length && seasonPlayer.rollSeq === 0;
+  const opening = beforeFirstDraw && iee?.enabled && iee.challengeOnFirstRoll && iee.events.length > 0;
+  const pin = opening && iee.firstRollEvent;
+  const [approvedReroll, rollConditions, peers, [opener]] = await Promise.all([
+    openRoll ? getApprovedRerollForRoll(openRoll.id) : null,
+    listRollConditions([...(openRoll ? [openRoll.id] : []), ...recentRolls.map((r) => r.id)]),
+    openRoll?.game && seasonPlayer.status === "active" && !isBotUsername(user.username) ? getGamePeers(user.id, openRoll.id) : [],
+    pin && iee.events.includes(pin) ? getEventTemplatesByKeys([pin]) : [],
+  ]);
   const conditionsOf = (rollId: string) => (rollConditions.get(rollId) ?? []).map((c) => ({ id: c.id, text: c.text, from: c.from }));
 
   // --- items, statuses and who they may be aimed at -------------------------
-  const seasonConfig = SeasonConfigSchema.safeParse(season.config);
-  const iee = seasonConfig.success ? seasonConfig.data.iee : null;
+  const inStandings = seasonPlayer.status === "active" || seasonPlayer.status === "finished";
   const registry = await getSeasonRegistry(season.id);
-  const [heldItems, activeEffects, targetOptions, playerEvents, standing, pendingDecisions] = iee?.enabled
+  const [heldItems, activeEffects, targetOptions, playerEvents, standing, pendingDecisions, milestones, offer, lighthouse, stops, sites] = iee?.enabled
     ? await Promise.all([
         listHeldItems(seasonPlayer.id, registry),
         listActiveEffects(seasonPlayer.id, registry),
         iee.allowTargetingOthers
           ? listTargetOptions(season.id, seasonPlayer.id, iee.pvpProtectionMoves)
-          : Promise.resolve([]),
+          : boardPlayers.filter((p) => p.status === "active" && p.id !== seasonPlayer.id).map((p) => ({
+              seasonPlayerId: p.id, username: p.username, displayName: p.displayName,
+              avatarUrl: p.avatarUrl, position: p.position, targetable: false,
+            })),
         getPlayerEvents(seasonPlayer.id),
         // What holds (wave B, spec §6.13): whether the player may use items, who is out of reach.
         standingBySeason(season.id, registry),
         // What waits for the player to choose (wave B, spec §7.6).
         listPendingDecisions(seasonPlayer.id),
+        seasonConfig.success ? getMilestoneProgress(seasonConfig.data, seasonPlayer.id) : undefined,
+        seasonConfig.success && inStandings ? getMilestoneOffer(seasonPlayer.id, seasonConfig.data) : null,
+        seasonConfig.success ? getLighthouseProgress(season.id, seasonConfig.data, seasonPlayer.id) : undefined,
+        seasonConfig.success && tacticalStopsEnabled(seasonConfig.data) ? availableStops(seasonPlayer.id) : undefined,
+        seasonConfig.success ? getExpeditionSites(season, seasonConfig.data, isBotUsername(user.username) ? undefined : seasonPlayer, "hq") : [],
       ])
-    : [[], [], [], [], new Map(), []];
+    : [[], [], [], [], new Map(), [], undefined, null, undefined, undefined, []];
 
   // The season's entries as the client sees them (spec §8): names, rule text
   // with this season's numbers, glyphs. A reward only stores keys, so the
@@ -226,11 +273,16 @@ export default async function DashboardPage() {
     );
   const itemNames = namesOf("item");
   const effectNames = namesOf("effect");
+  const challengeTime = new Date();
+  const locations = seasonConfig.success ? expeditionLocations(seasonConfig.data) : [];
   const challenges: ChallengeRow[] = playerEvents.map((e) => ({
     id: e.id,
+    expedition: e.source === "expedition" ? locations.find(({ key }) => key === e.eventKey)?.kind : undefined,
+    chapter: milestones?.chapters?.find(({ challengeId }) => challengeId === e.id),
     title: e.title,
     descriptionMd: e.descriptionMd,
-    status: e.status,
+    status: challengeStatus(e, challengeTime),
+    submittedAt: e.submittedAt?.toISOString(),
     requiresProof: e.requiresProof,
     proof: e.proof,
     adminNote: e.adminNote,
@@ -314,6 +366,9 @@ export default async function DashboardPage() {
   });
 
   const cells = board ? await getBoardCells(board.id) : [];
+  const inspectable = new Set(boardPlayers
+    .filter((p) => iee?.enabled && !p.isBlocked && p.id !== seasonPlayer.id && canInspectPeer(seasonPlayer.status, p.status))
+    .map((p) => p.id));
   const totalCells = cells.length || 1;
   const progressPct = Math.round((seasonPlayer.position / Math.max(1, totalCells - 1)) * 100);
 
@@ -370,138 +425,72 @@ export default async function DashboardPage() {
     };
   };
 
-  const kicker = format(t.core.dashboard.seasonLine, {
-    season: season.title,
-    player: user.displayName ?? user.username,
-  });
+  const d = t.core.dashboard;
+  const rank = boardPlayers.findIndex((p) => p.id === seasonPlayer.id) + 1;
+  const challengeCount = challenges.filter((c) => c.status === "assigned" || c.status === "revision").length;
 
   return (
-    <PageContainer className="flex flex-col gap-6">
+    <PageContainer className="flex flex-col gap-4">
       <SeasonLiveRefresh
         seasonId={season.id}
         matchPlayerId={seasonPlayer.id}
+        includeApprovals={!!lighthouse || sites.length > 0}
+        includePasses={sites.some((site) => site.state === "hidden")}
         labels={{ updated: t.feed.updated }}
       />
       {iee?.enabled ? <DecisionsLiveRefresh userId={user.id} seasonId={season.id} /> : null}
-      {/* Operator ID card */}
-      <div className="hud-card flex items-center gap-4 p-4">
-        <div
-          className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber/30 to-transparent"
-          aria-hidden
-        />
-        <AvatarBadge
-          name={user.displayName ?? user.username}
-          src={user.avatarUrl ?? null}
-          seed={user.id}
-          size="lg"
-        />
-        <div className="min-w-0 flex-1">
-          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-            {"// OPERATOR"} <span className="text-amber">· {season.title}</span>
-          </div>
-          <div className="mt-0.5 truncate font-display text-xl uppercase tracking-wide leading-none">
-            {user.displayName ?? user.username}
-            {isBotUsername(user.username) ? (
-              <BotBadge label={t.core.common.bot} className="ml-2 align-middle" />
-            ) : null}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] leading-none text-dim">
-            <span className="border border-dim/30 bg-background/40 px-1.5 py-0.5 [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-              @{user.username}
-            </span>
-            <span className="hidden h-3 w-px bg-dim/20 sm:inline-block" aria-hidden />
-            <span className="hidden truncate sm:inline">{kicker}</span>
-            <StatusBadge
-              kind="player"
-              status={seasonPlayer.status}
-              label={t.core.playerStatuses[seasonPlayer.status]}
-            />
-          </div>
-        </div>
-        <Link
-          href={`/players/${user.username}`}
-          className="hud-btn hidden shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs sm:inline-flex"
-        >
-          Profile <ArrowRightIcon className="size-3.5" aria-hidden />
-        </Link>
-      </div>
-      <PageHeader
-        kicker={kicker}
-        title={t.core.dashboard.heading}
-        right={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            <LiveBadge
-              seasonId={season.id}
-              labels={{
-                online: t.feed.live,
-                offline: t.feed.offline,
-                syncing: t.feed.updating,
-                watching: t.feed.watching,
-              }}
-            />
-            <StatusBadge
-              kind="season"
-              status={season.status}
-              label={t.core.seasonStatuses[season.status]}
-            />
-          </span>
-        }
-      />
-      {/* Stats */}
       <LiveFlash seasonId={season.id} matchPlayerId={seasonPlayer.id}>
-        <section aria-label={t.core.dashboard.statsTitle} className="animate-hud-rise">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-            <StatTile
-              label={t.core.dashboard.statPosition}
-              value={`${seasonPlayer.position} / ${Math.max(0, totalCells - 1)}`}
-              accent
-              icon={MapPinIcon}
-            />
-            <StatTile
-              label={t.core.dashboard.statBalance}
-              value={String(seasonPlayer.balancePoints)}
-              accent
-              icon={BanknotesIcon}
-            />
-            <StatTile
-              label={t.core.dashboard.statStreakPass}
-              value={String(seasonPlayer.streakPass)}
-              icon={CheckCircleIcon}
-            />
-            <StatTile
-              label={t.core.dashboard.statStreakDrop}
-              value={String(seasonPlayer.streakDrop)}
-              icon={FireIcon}
-            />
-            <StatTile
-              label={t.core.dashboard.statRerolls}
-              value={String(seasonPlayer.rerollsUsed)}
-              icon={ArrowPathIcon}
-            />
-            <StatTile
-              label={t.core.dashboard.statProgress}
-              value={`${progressPct}%`}
-              accent
-              icon={ChartBarIcon}
-            />
-          </div>
-          <div className="mt-3 flex items-center gap-3">
-            <div className="relative h-3 flex-1 overflow-hidden border border-[#3d3d34] bg-[#151514] [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-              <div
-                className="h-full bg-amber shadow-[0_0_10px_rgba(242,169,0,0.5)] transition-all duration-500"
-                style={{ width: `${Math.min(100, progressPct)}%` }}
-              />
-              <div
-                className="absolute inset-0 bg-[repeating-linear-gradient(90deg,transparent_0_22px,rgba(0,0,0,0.35)_22px_23px)] opacity-60"
-                aria-hidden
-              />
-              <div className="absolute inset-y-0 left-1/4 w-px bg-black/40" aria-hidden />
-              <div className="absolute inset-y-0 left-1/2 w-px bg-black/40" aria-hidden />
-              <div className="absolute inset-y-0 left-3/4 w-px bg-black/40" aria-hidden />
+        <section className="hud-card overflow-hidden" aria-label={d.statsTitle}>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#464638] px-3 py-2 sm:px-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <Link href={`/players/${user.username}`} aria-label={t.profile.listing.viewProfile}>
+                <AvatarBadge name={user.displayName ?? user.username} src={user.avatarUrl ?? null} seed={user.id} size="md" />
+              </Link>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h1 className="font-display text-xl uppercase leading-tight tracking-wide">{d.heading}</h1>
+                  <StatusBadge kind="player" status={seasonPlayer.status} label={t.core.playerStatuses[seasonPlayer.status]} />
+                  {isBotUsername(user.username) && <BotBadge label={t.core.common.bot} />}
+                </div>
+                <p className="break-words text-base leading-tight text-zinc-300">
+                  {format(d.seasonLine, { season: season.title, player: user.displayName ?? user.username })}
+                </p>
+              </div>
             </div>
-            <span className="ammo-counter shrink-0 font-mono text-xs tracking-widest text-amber">
-              {progressPct}%
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <LiveBadge seasonId={season.id} labels={{ online: t.feed.live, offline: t.feed.offline, syncing: t.feed.updating, watching: t.feed.watching }} />
+              {cells.length > 0 && (
+                <a className="hud-btn inline-flex items-center gap-1 text-xs" href="#hq-field">
+                  <MapIcon className="size-4 text-amber" aria-hidden />{d.route}
+                </a>
+              )}
+              <Link className="hud-btn inline-flex items-center gap-1 text-xs" href={`/seasons/${season.slug}/rules`}>
+                <BookOpenIcon className="size-4" aria-hidden />{t.core.nav.rules}
+              </Link>
+              {offer && (
+                <a className="hud-btn inline-flex min-h-11 items-center gap-1 text-xs text-amber" href="#hq-milestone">
+                  <FlagIcon className="size-4" aria-hidden />{format(t.iee.milestone.heading, { position: offer.position })}
+                </a>
+              )}
+              {challengeCount > 0 && (
+                <a className="hud-btn inline-flex items-center gap-1 text-xs" href="#hq-challenges">
+                  <FlagIcon className="size-4" aria-hidden />{d.tasks} · {challengeCount}
+                </a>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-px bg-[#414135] sm:grid-cols-6 [&>*]:bg-[#22231e]">
+            <StatTile label={d.statPosition} value={`${seasonPlayer.position} / ${Math.max(0, totalCells - 1)}`} accent icon={MapPinIcon} />
+            <StatTile label={d.statBalance} value={String(seasonPlayer.balancePoints)} accent icon={BanknotesIcon} />
+            <Link href={`/seasons/${season.slug}/leaderboard`} className="hover:text-amber" title={t.core.nav.leaderboard}>
+              <StatTile label={d.rank} value={inStandings && rank > 0 ? `#${rank} / ${boardPlayers.length}` : "—"} icon={TrophyIcon} />
+            </Link>
+            <StatTile label={d.statStreakPass} value={String(seasonPlayer.streakPass)} icon={CheckCircleIcon} />
+            <StatTile label={d.statStreakDrop} value={String(seasonPlayer.streakDrop)} icon={FireIcon} />
+            <StatTile label={d.statRerolls} value={String(seasonPlayer.rerollsUsed)} icon={ArrowPathIcon} />
+          </div>
+          <div role="progressbar" aria-label={d.statProgress} aria-valuenow={progressPct} className="h-1 bg-background" title={`${d.statProgress} · ${progressPct}%`}>
+            <div className="h-full bg-amber" style={{ width: `${Math.min(100, progressPct)}%` }} />
           </div>
         </section>
       </LiveFlash>
@@ -515,9 +504,17 @@ export default async function DashboardPage() {
         theme={resolveBoardTheme(season.config)}
         route={seasonConfig.success ? seasonConfig.data.board.route : undefined}
         cells={cells.map(({ position, cellType, label, config }) => ({ position, cellType, label, config }))}
+        rules={seasonConfig.success ? passRules(seasonConfig.data, !!stops?.length) : undefined}
+        milestones={milestones}
+        lighthouse={lighthouse}
+        sites={sites}
+        expedition={sites.length ? (
+          <ExpeditionPanel key="expedition" sites={sites} hq itemNames={itemNames} effectNames={effectNames} earnsStop={stops !== undefined} />
+        ) : null}
         cellSettings={seasonConfig.success ? cellGuideSettings(seasonConfig.data) : undefined}
         roster={withCurrentGames(boardPlayers.map((p) => ({
           seasonPlayerId: p.id, username: p.username, displayName: p.displayName, avatarUrl: p.avatarUrl,
+          canInspectInventory: inspectable.has(p.id),
           position: p.position, status: p.status, balancePoints: p.balancePoints, streakPass: p.streakPass, streakDrop: p.streakDrop,
         })), boardRolls)}
         player={{
@@ -529,23 +526,11 @@ export default async function DashboardPage() {
         }}
         objects={boardObjects}
         entries={views}
-      >
-        {/* Current game */}
-        {iee?.enabled && challenges.length > 0 ? (
-          <ChallengesPanel challenges={challenges} itemNames={itemNames} effectNames={effectNames} />
-        ) : null}
-
-        {/* The turn waits for the player's reaction to the dice (spec §7.4). */}
-        {iee?.enabled ? <ReactionPanel windows={reactionCards} /> : null}
-
-        {/* A choice waits above the inventory: the player answers it before using items (spec §7.6). */}
-        {iee?.enabled && decisionCards.length > 0 ? <DecisionPanel decisions={decisionCards} items={decisionItems} /> : null}
-
-        {/* A choice of games: the player takes one, and it is their roll (spec §7.12). */}
-        {iee?.enabled ? <GameChoicePanel choice={choiceCard} /> : null}
-
-        {iee?.enabled && (heldItems.length > 0 || statuses.length > 0) ? (
-          <InventoryPanel
+        equipment={iee?.enabled ? (
+          <InventoryLauncher key="equipment" userId={user.id}
+            hasOpenRoll={!!openRoll}
+            selfId={seasonPlayer.id}
+            inactive={seasonPlayer.status !== "active"}
             items={heldItems.flatMap((i) => {
               const view = registry.instanceView(i.revisionId);
               if (!view) return [];
@@ -559,13 +544,29 @@ export default async function DashboardPage() {
               return [{ id: i.id, chargesLeft: i.chargesLeft, source: i.source, view, ...(entryOptions ? { entryOptions } : {}), ...(pick ? { pick } : {}) }];
             })}
             statuses={statuses}
-            targets={targetOptions.map((o) => ({ ...o, untargetable: standing.get(o.seasonPlayerId)?.untargetable ?? false }))}
+            targets={targetOptions.map((o) => ({
+              ...o, canInspectInventory: inspectable.has(o.seasonPlayerId),
+              untargetable: standing.get(o.seasonPlayerId)?.untargetable ?? false,
+            }))}
             allowTargeting={iee.allowTargetingOthers}
             selfPosition={seasonPlayer.position}
             forbidden={standing.get(seasonPlayer.id)?.forbidItems ?? false}
             deciding={decisionCards.length > 0 || reactionCards.length > 0 || choiceCard !== null}
           />
         ) : null}
+        challenges={iee?.enabled && challenges.length > 0 ? (
+          <ChallengesPanel key="challenges" challenges={challenges} itemNames={itemNames} effectNames={effectNames}
+            earnsStop={stops !== undefined} />
+        ) : null}
+      >
+        {/* The turn waits for the player's reaction to the dice (spec §7.4). */}
+        {iee?.enabled ? <ReactionPanel key="reaction" windows={reactionCards} /> : null}
+
+        {/* A choice waits above the inventory: the player answers it before using items (spec §7.6). */}
+        {iee?.enabled && decisionCards.length > 0 ? <DecisionPanel key="decisions" decisions={decisionCards} items={decisionItems} /> : null}
+
+        {/* A choice of games: the player takes one, and it is their roll (spec §7.12). */}
+        {iee?.enabled ? <GameChoicePanel key="choice" choice={choiceCard} /> : null}
 
         {/*
           A finished run offers no roll.
@@ -576,7 +577,7 @@ export default async function DashboardPage() {
           produces an error is worse than no button.
         */}
         {seasonPlayer.status !== "active" ? (
-          <section className="hud-card animate-hud-rise flex flex-col items-center gap-2 p-8 text-center">
+          <section key="finished" className="hud-card animate-hud-rise flex flex-col items-center gap-2 p-8 text-center">
             <TrophyIcon className="size-10 text-amber" aria-hidden />
             <h2 className="font-display text-lg uppercase tracking-widest">
               {t.core.dashboard.runOver}
@@ -594,9 +595,21 @@ export default async function DashboardPage() {
               </p>
             ) : null}
             <p className="text-sm text-dim">{t.core.dashboard.runOverHint}</p>
+            {seasonPlayer.status === "finished" && (
+              <Link href={`/players/${encodeURIComponent(user.username)}?run=${encodeURIComponent(season.slug)}#season-memory`}
+                className="hud-btn hud-btn-primary inline-flex min-h-11 items-center gap-2">
+                {t.core.dashboard.seasonMemory}
+                <ArrowRightIcon className="size-4" aria-hidden />
+              </Link>
+            )}
           </section>
         ) : (
-          <RollCard
+          <RollCard key="current-game"
+            peers={peers}
+            bypass={seasonConfig.success ? bypassForPlayer(seasonConfig.data, seasonPlayer, cells) : undefined}
+            tacticalStops={stops && seasonConfig.success ? {
+              available: stops.length, position: seasonPlayer.position, finish: seasonConfig.data.board.size - 1,
+            } : undefined}
             seasonPlayerId={seasonPlayer.id}
             openRoll={
               openRoll
@@ -623,18 +636,25 @@ export default async function DashboardPage() {
                 ? {
                     id: pendingReroll.id,
                     reason: pendingReroll.reason,
+                    technical: pendingReroll.technical,
                     requestedAt: pendingReroll.requestedAt.toISOString(),
                   }
                 : null
             }
-            rerollsUsed={seasonPlayer.rerollsUsed}
-            rerollApproved={!!approvedReroll}
+            rerollAvailability={
+              !seasonConfig.success || !seasonConfig.data.rerolls.allowed ? "disabled"
+                : canReroll(seasonPlayer.rerollsUsed, seasonConfig.data) ? "allowed" : "spent"
+            }
+            technicalReplacements={seasonConfig.success && seasonConfig.data.rerolls.technicalReplacements}
+            rerollApproved={approvedReroll?.technical ? "technical" : !!approvedReroll}
             rerollNeedsApproval={
               seasonConfig.success ? seasonConfig.data.rerolls.requireApproval : true
             }
             lastDice={lastMoves[0]?.diceResults ?? null}
             reacting={reactionCards.length > 0}
             choosing={choiceCard !== null}
+            openingChallenge={!!opening && !playerEvents.some((e) => e.source === "first_roll") && (!pin || !!opener)}
+            opener={opener ? { title: opener.title, hours: opener.defaultDeadlineHours } : undefined}
             conditions={openRoll ? conditionsOf(openRoll.id) : []}
             catalogGames={catalogPreview.map((g) => ({
               title: g.title,
@@ -643,7 +663,14 @@ export default async function DashboardPage() {
             }))}
           />
         )}
+        {offer && (
+          <MilestoneChoice key={offer.id} offer={offer} itemNames={itemNames} effectNames={effectNames}
+            earnsStop={stops !== undefined} />
+        )}
       </DashboardAdventure>
+
+      <SeasonMoments moments={moments} labels={t.profile.memory} slug={season.slug}
+        mode={seasonPlayer.status === "active" ? "active" : "inactive"} />
 
       {/* Game history */}
       <section
@@ -658,7 +685,7 @@ export default async function DashboardPage() {
               {t.core.dashboard.history}
             </h2>
             <span className="ml-auto font-mono text-[10px] tracking-widest text-dim">
-              {lastMoves.length} moves
+              {lastMoves.length}
             </span>
           </div>
           <div className="flex-1 p-4">
@@ -721,8 +748,11 @@ export default async function DashboardPage() {
               {t.core.dashboard.games}
             </h2>
             <span className="ml-auto font-mono text-[10px] tracking-widest text-dim">
-              {recentRolls.length} rolls
+              {recentRolls.length}
             </span>
+            <Link href={`/players/${user.username}/games`} className="inline-flex items-center gap-1 text-sm text-amber hover:underline">
+              {d.allGames}<ArrowRightIcon className="size-4" aria-hidden />
+            </Link>
           </div>
           <div className="flex-1 p-4">
             {recentRolls.length === 0 ? (
@@ -731,7 +761,7 @@ export default async function DashboardPage() {
               </p>
             ) : (
               <GamesHistory
-                rolls={recentRolls.slice(0, 8).map((roll) => {
+                rolls={recentRolls.map((roll) => {
                   const fromLabel = dateFormatter.format(roll.rolledAt);
                   const toLabel = roll.resolvedAt ? dateFormatter.format(roll.resolvedAt) : null;
                   return {
@@ -742,6 +772,9 @@ export default async function DashboardPage() {
                     game: toGameSummary(roll.game),
                     rating: roll.rating != null ? Number(roll.rating) : null,
                     notes: roll.notes,
+                    tipEditor: roll.status === "passed" && !isBotUsername(user.username)
+                      ? { body: tips.get(roll.id) ?? null, canShare: !!roll.game && inStandings }
+                      : undefined,
                     conditions: conditionsOf(roll.id),
                   };
                 })}

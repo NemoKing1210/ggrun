@@ -1,4 +1,4 @@
-import { NOTIFICATION_TEMPLATES } from "./registry";
+import { NOTIFICATION_TEMPLATES, type NotificationTemplate } from "./registry";
 import type {
   BuiltNotification,
   NotificationActionDef,
@@ -52,8 +52,26 @@ function resolveActions(
   });
 }
 
-export function buildNotification(kind: NotificationKind, input: NotifyInput = {}): BuiltNotification {
+/** Store the right copy for both the inbox and the toast, including games removed from the catalog. */
+function templateFor(kind: NotificationKind, input: NotifyInput): NotificationTemplate {
   const template = NOTIFICATION_TEMPLATES[kind];
+  if (input.data?.technical !== true) return template;
+  const review = kind === "reroll_requested" && input.data.review === true;
+  const key = kind === "reroll_requested" ? (review ? "technicalReview" : "technicalRequested")
+    : kind === "reroll_approved" ? "technicalApproved"
+    : kind === "reroll_rejected" ? "technicalRejected" : null;
+  if (!key) return template;
+  const href = "/admin/moderation?tab=rerolls";
+  return {
+    ...template,
+    titleKey: key,
+    bodyKey: key,
+    ...(review && { href, actions: [{ id: "open_moderation", labelKey: "openModeration", href }] }),
+  };
+}
+
+export function buildNotification(kind: NotificationKind, input: NotifyInput = {}): BuiltNotification {
+  const template = templateFor(kind, input);
   const seasonTitle = input.seasonTitle ?? "";
   const gameTitle = input.gameTitle ?? "";
   const params: Record<string, unknown> = {

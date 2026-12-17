@@ -1,15 +1,18 @@
+import { desc, eq } from "drizzle-orm";
+
 import { db } from "@/lib/infrastructure/db";
 import { POOL_EMPTY_ERROR } from "@/lib/modules/catalog/repository";
 import { getSeasonPlayerById } from "@/lib/modules/season/repository/players";
 import { getSeasonById } from "@/lib/modules/season/repository/seasons";
 import { logEvent } from "@/lib/infrastructure/events";
-import type { User } from "@/db/schema";
+import { gameRolls, seasonPlayers, type User } from "@/db/schema";
 import { log } from "@/lib/infrastructure/logger";
 import type { DecisionNote } from "@/lib/modules/iee/executor";
 import { announceDecisions, hasPendingDecision } from "@/lib/modules/iee/decisions";
 
 import { settleDecisionsBeforeRoll } from "./decisions";
 import { GameLoopError } from "./errors";
+import { assignFirstRollEvent } from "./events";
 import { assertActorAllowed, getOpenRollRow, parseSeasonConfig } from "./helpers";
 import { pickNextGame, startNextGame } from "./pick";
 
@@ -18,6 +21,25 @@ import { pickNextGame, startNextGame } from "./pick";
  * ask for a choice, the choice that waits for them (wave C, spec §7.12).
  */
 export type RollStarted = { rollId: string; choice: null } | { rollId: null; choice: { decisionId: string; offered: number } };
+
+/**
+ * Serialize concurrent first draws before either can write a roll or offer.
+ * A judge-approved reroll can leave the move counter at zero, so check the
+ * actual history after acquiring the lock. A pending choice has no roll yet.
+ */
+async function isFirstDraw(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], playerId: string) {
+  const [player] = await tx.select({ status: seasonPlayers.status }).from(seasonPlayers)
+    .where(eq(seasonPlayers.id, playerId)).for("update");
+  if (!player) throw new GameLoopError("gameParticipantNotFound");
+  if (player.status !== "active") throw new GameLoopError("gamePlayerNotActive");
+  if (await hasPendingDecision(playerId, "game_choice", tx)) throw new GameLoopError("ieeDecisionPending");
+  const [previous] = await tx.select({ status: gameRolls.status }).from(gameRolls)
+    .where(eq(gameRolls.seasonPlayerId, playerId)).orderBy(desc(gameRolls.rolledAt)).limit(1);
+  if (previous?.status === "rolled" || previous?.status === "in_progress") {
+    throw new GameLoopError("gameAlreadyHaveRoll");
+  }
+  return !previous;
+}
 
 export async function rollNewGame(seasonPlayerId: string, opts?: { actor?: User }): Promise<RollStarted> {
   const sp = await getSeasonPlayerById(seasonPlayerId);
@@ -68,7 +90,21 @@ export async function rollNewGame(seasonPlayerId: string, opts?: { actor?: User 
   await settleDecisionsBeforeRoll(sp, config);
   // The roll, with what shaped its pick — or the choice the player's rules ask for.
   const decisions: DecisionNote[] = [];
-  const started = await db.transaction((tx) => startNextGame(tx, sp, config, next, { origin: "roll", replacedRollId: null, item: null, decisions }));
+  const afterCommit: Array<() => Promise<void>> = [];
+  const started = await db.transaction(async (tx) => {
+    const starter = config.iee.enabled && config.iee.challengeOnFirstRoll && config.iee.events.length > 0
+      && sp.rollSeq === 0 && next.kind !== "returned" && await isFirstDraw(tx, sp.id);
+    const result = await startNextGame(tx, sp, config, next, { origin: "roll", replacedRollId: null, item: null, decisions });
+    if (starter) {
+      const owner = { seasonId: sp.seasonId, seasonPlayerId: sp.id };
+      const { firstRollEvent, events } = config.iee;
+      const pool = firstRollEvent ? events.filter((key) => key === firstRollEvent) : events;
+      const entries = await assignFirstRollEvent(tx, { ...owner, pool, rng: Math.random });
+      for (const entry of entries) await logEvent({ ...owner, ...entry }, { tx, afterCommit });
+    }
+    return result;
+  });
+  for (const announce of afterCommit) await announce();
   await announceDecisions(decisions);
   if (started.choice) {
     log.debug("game.roll.choice_opened", { seasonPlayerId: sp.id, decisionId: started.choice.decisionId, offered: started.choice.offered });

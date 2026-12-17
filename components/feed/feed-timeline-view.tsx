@@ -262,11 +262,12 @@ function EventLine({
     case "game_rerolled": {
       const title = str(p.title) ?? t.unknownTitle;
       const key = str(p.itemKey);
+      const technical = p.technical === true;
       // What came instead: a new game, one set aside earlier, or a choice (wave C, §7.12).
       const choosing = num(p.choosing);
       const into = choosing !== null ? format(t.actions.rerolledChoosing, { count: String(choosing) }) : format(t.actions.rerolledInto, { title });
       const returned = p.returned === true ? t.actions.returnedMark : null;
-      if (key) {
+      if (key && !technical) {
         return (
           <>
             <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
@@ -280,9 +281,9 @@ function EventLine({
       return (
         <>
           <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
-          {choosing !== null ? (
+          {technical || choosing !== null ? (
             <>
-              {t.actions.rerolledBare}
+              {technical ? t.actions.technicalReplaced : t.actions.rerolledBare}
               {into}
             </>
           ) : (
@@ -313,29 +314,22 @@ function EventLine({
         </>
       );
     }
-    case "reroll_requested": {
-      const reason = str(p.reason);
-      return (
-        <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />{" "}
-          requested reroll{reason ? `: “${reason}”` : ""}
-        </>
-      );
-    }
+    case "reroll_requested":
     case "reroll_approved":
-      return (
-        <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
-          {t.actions.rerollApproved}
-        </>
-      );
     case "reroll_rejected": {
-      const reason = str(p.reason);
+      const technical = p.technical === true;
+      const label = {
+        reroll_requested: technical ? t.actions.technicalRequested : t.actions.rerollRequested,
+        reroll_approved: technical ? t.actions.technicalApproved : t.actions.rerollApproved,
+        reroll_rejected: technical ? t.actions.technicalRejected : t.actions.rerollRejected,
+      }[entry.eventType];
+      // Technical reports and the judge's feedback stay in the private review.
+      const reason = technical || entry.eventType === "reroll_approved" ? null : str(p.reason);
       return (
         <>
-          reroll rejected for{" "}
           <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
-          {reason ? ` — ${reason}` : ""}
+          {label}
+          {reason && format(t.actions.rerollReason, { reason })}
         </>
       );
     }
@@ -358,11 +352,14 @@ function EventLine({
     case "moved": {
       const from = num(p.from);
       const to = num(p.to);
+      const stoppedAt = num(p.stoppedAt);
       return (
         <>
           <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
           {format(t.actions.movedFrom, { from: from ?? "?" })}
           <span className="ammo-counter font-bold text-amber">{to ?? "?"}</span>
+          {stoppedAt != null && format(t.actions.stoppedAt, { position: stoppedAt })}
+          {p.bypassed === true && t.actions.bypassed}
           {diceSuffix}
         </>
       );

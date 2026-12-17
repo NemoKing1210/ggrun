@@ -1,5 +1,5 @@
-import type { SeasonConfig } from "@/lib/engine/types";
-import type { CellType } from "@/lib/engine/types";
+import { findBypass, plannedBypassRanges } from "@/lib/engine/board/bypass";
+import type { CellType, SeasonConfig } from "@/lib/engine/types";
 
 /**
  * Generates a distribution of cell types over a board of `size` cells.
@@ -46,6 +46,8 @@ export function generateBoardCells(
     ordered = clustered(pool);
   } // manual -> keep creation order (still randomized pool but caller may override)
 
+  const forkCells = arrangeBypasses(config, ordered);
+
   // Build board
   for (let pos = 0; pos < size; pos++) {
     let type: CellType;
@@ -60,6 +62,8 @@ export function generateBoardCells(
     const cfg: Record<string, unknown> = {};
     if (type === "bonus") cfg.amount = 2 + Math.floor(rng() * 3); // 2-4
     if (type === "penalty") cfg.amount = 2 + Math.floor(rng() * 3);
+    // Keep the trade meaningful even on the first roll at zero points.
+    if (!config.points.bonusAddsToRollOnPass && forkCells.has(pos)) cfg.steps = 1;
     if (type === "teleport" && size > 3) cfg.target = teleportTarget(pos, size, rng);
 
     cells.push({
@@ -71,6 +75,75 @@ export function generateBoardCells(
   }
 
   return cells;
+}
+
+/**
+ * Keep each distribution's existing pairs. For a missing pair, move only the
+ * needed cells by swapping with unclaimed ones before amounts and portal
+ * targets are rolled. Inner slot 0 on a linear board is numbered cell 1.
+ */
+function arrangeBypasses(config: SeasonConfig, inner: CellType[]): Set<number> {
+  const reserved = new Set<number>();
+  const ranges = plannedBypassRanges(config);
+  if (!ranges.length) return reserved;
+  const pairAt = ({ position, balance }: typeof ranges[number]) =>
+    findBypass(config.board, { ...config.dice, ...config.points }, position, balance,
+      (n) => ({ position: n, cellType: inner[n - 1] }));
+  const missing = ranges.filter((range) => {
+    const pair = pairAt(range);
+    if (!pair) return true;
+    // Keep the gap between a natural pair clear as well.
+    for (let n = Math.min(pair.bonus, pair.penalty); n <= Math.max(pair.bonus, pair.penalty); n++) reserved.add(n);
+    return false;
+  });
+
+  const place = (position: number, kind: "bonus" | "penalty") => {
+    if (inner[position - 1] !== kind) {
+      // The ranges are capped to the available count of each sign.
+      const donor = inner.findIndex((type, i) => type === kind && !reserved.has(i + 1));
+      inner[donor] = inner[position - 1];
+      inner[position - 1] = kind;
+    }
+    reserved.add(position);
+  };
+  for (const { first, last } of missing) {
+    // Prefer a sign already in range, then two plain cells late enough to
+    // remain in reach if the runner enters just beyond the sector boundary.
+    let left = last - 1;
+    for (let n = first; n <= last; n++) {
+      const type = inner[n - 1];
+      if (type === "bonus" || type === "penalty") {
+        left = n === last ? n - 1 : n;
+        break;
+      }
+      if (n < last && type === "normal" && inner[n] === "normal") left = n;
+    }
+    const penaltyFirst = inner[left - 1] === "penalty" || inner[left] === "bonus";
+    place(left, penaltyFirst ? "penalty" : "bonus");
+    place(left + 1, penaltyFirst ? "bonus" : "penalty");
+  }
+
+  // A portal at a sector entrance would send the runner away before the
+  // choice. Move it off the entrance whenever a spare slot exists.
+  const entrances = new Set(ranges.map(({ position }) => position));
+  for (const n of entrances) {
+    if (inner[n - 1] !== "teleport") continue;
+    const spare = inner.findIndex((kind, i) => kind !== "teleport" && !reserved.has(i + 1) && !entrances.has(i + 1));
+    if (spare >= 0) {
+      inner[n - 1] = inner[spare];
+      inner[spare] = "teleport";
+    }
+  }
+
+  // Swapping a donor can introduce an earlier pair. Apply step effects
+  // only to the actual choices offered from each sector entrance.
+  const choices = new Set<number>();
+  for (const range of ranges) {
+    const pair = pairAt(range)!;
+    choices.add(pair.bonus);
+    choices.add(pair.penalty);
+  }
+  return choices;
 }
 
 /** Prefer a jump of three or more cells; on a short board the far end is the longest jump. */
@@ -139,9 +212,8 @@ function clustered(pool: CellType[]): CellType[] {
 }
 
 /**
- * The board fields that determine the generated layout. Anything outside this
- * set (perCellGenre, regenerateOnSave) changes no cell, so it must not trigger
- * a regeneration.
+ * The fields that trigger automatic draft regeneration. Changing a rule such
+ * as bypasses must preserve existing cells until the host requests a new map.
  */
 export function boardShapeOf(board: SeasonConfig["board"]) {
   const { size, loop, bonusCount, penaltyCount, teleportCount, eventCount, distribution } = board;

@@ -26,6 +26,50 @@ function editor(route?: BoardRoute) {
 afterEach(() => { cleanup(); save.mockReset(); localStorage.clear(); });
 
 describe("board route in the season wizard", () => {
+  it("restores the original landmark positions on a paused run without losing unrelated changes", async () => {
+    save.mockResolvedValue({});
+    const config = { ...DEFAULT_SEASON_CONFIG, board: { ...DEFAULT_SEASON_CONFIG.board, size: 24, loop: false },
+      iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, expedition: { bridge: "craft", target: 2 } } };
+    render(<I18nProvider locale="en" t={t}><ToastProvider>
+      <SeasonSettingsForm seasonId="test-season" seasonStatus="paused" initialConfig={config} initialRulesMd={null}
+        ieeCatalog={{ options: [] }} initialCatalog={[]} initialStage="board" />
+    </ToastProvider></I18nProvider>);
+    fireEvent.change(screen.getByLabelText(t.board.adventure.themeLabel), { target: { value: "fantasy" } });
+    fireEvent.change(screen.getByRole("slider", { name: (name) => name.includes(t.admin.settings.boardSizeLabel) }), { target: { value: 40 } });
+    const submit = screen.getByRole("button", { name: t.admin.settings.saveButton }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain(t.core.errors.adminExpeditionLocked);
+    fireEvent.click(screen.getByRole("button", { name: t.admin.settings.restoreExpedition }));
+    fireEvent.click(submit);
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const data = save.mock.calls[0][1];
+    expect(data.get("board_size")).toBe("24");
+    expect(data.get("board_visualTheme")).toBe("fantasy");
+    expect(JSON.parse(String(data.get("iee"))).expedition).toEqual(config.iee.expedition);
+  });
+
+  it("offers to restore an active chapter route before saving other edits", async () => {
+    save.mockResolvedValue({});
+    const config = { ...DEFAULT_SEASON_CONFIG, board: { ...DEFAULT_SEASON_CONFIG.board, route: routeFromTemplate("highlands") },
+      iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, milestones: true, routeChapters: true } };
+    render(<I18nProvider locale="en" t={t}><ToastProvider>
+      <SeasonSettingsForm seasonId="test-season" seasonStatus="active" initialConfig={config} initialRulesMd={null}
+        ieeCatalog={{ options: [] }} initialCatalog={[]} initialStage="board" />
+    </ToastProvider></I18nProvider>);
+    fireEvent.change(screen.getByLabelText(t.board.adventure.themeLabel), { target: { value: "fantasy" } });
+    fireEvent.click(screen.getByRole("radio", { name: t.board.routeEditor.templates.trail.name }));
+    const submit = screen.getByRole("button", { name: t.admin.settings.saveButton }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain(t.core.errors.adminChaptersLocked);
+    fireEvent.click(screen.getByRole("button", { name: t.admin.settings.restoreChapters }));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const form = save.mock.calls[0][1];
+    expect(JSON.parse(String(form.get("board_route")))).toEqual(config.board.route);
+    expect(form.get("board_visualTheme")).toBe("fantasy");
+    expect(JSON.parse(String(form.get("iee"))).routeChapters).toBe(true);
+  });
   it("can apply the grand tour directly to a season with legacy sector boundaries", async () => {
     editor();
     const tour = screen.getByRole("radio", { name: t.board.routeEditor.templates.trail.name }) as HTMLInputElement;

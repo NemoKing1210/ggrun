@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext } from "react";
+import { createContext, useCallback, useContext, useEffect } from "react";
 
 import type { BoardJourney, WheelOutcome } from "@/lib/engine";
 
@@ -12,8 +12,18 @@ export interface TurnFeedbackResult {
 /** The dashboard stays mounted when a finished turn removes the form that submitted it. */
 export const TurnFeedbackContext = createContext<{
   confirmedTurnId?: string;
+  goal?: number | null;
+  holdInventory: () => () => void;
   capture<T extends TurnFeedbackResult>(result: Promise<T>): Promise<T>;
 } | null>(null);
+
+/** Nested previews release only their own hold on the pending reward. */
+export function useInventoryOverlay(open: boolean) {
+  const hold = useContext(TurnFeedbackContext)?.holdInventory;
+  useEffect(() => {
+    if (open) return hold?.();
+  }, [open, hold]);
+}
 
 export function useTurnFeedbackAction<T extends TurnFeedbackResult>(
   action: (previous: T, form: FormData) => Promise<T>,

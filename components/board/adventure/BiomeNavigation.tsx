@@ -26,6 +26,7 @@ export function BiomeNavigation({ sectors, activeIndex, player, onSelect }: {
       const hasPlayer = player && player.position >= from && player.position <= to;
       const playerLabel = hasPlayer ? format(labels.playerAt, { name: player.name, n: player.position }) : undefined;
       return <button type="button" key={first} data-biome={landscape}
+        title={`${labels.landscapes[landscape]} · ${cells}`}
         aria-current={activeIndex >= first && activeIndex <= last ? "location" : undefined}
         onClick={() => onSelect(first)}>
         <BiomeIcon landscape={landscape} className={styles.biomeIcon} />

@@ -7,6 +7,7 @@ import {
   approveEventAction,
   rejectAllEventsAction,
   rejectEventAction,
+  requestEventRevisionAction,
   submitEventProofAction,
 } from "./events";
 
@@ -83,14 +84,25 @@ describe("submitEventProofAction", () => {
 });
 
 describe("single-item judging", () => {
+  it("keeps the submitted version on both sides of a revision request", async () => {
+    const submittedAt = "2026-10-12T10:00:00.000Z";
+    const data = { playerEventId: "pe-1", submittedAt };
+    const result = await requestEventRevisionAction(EMPTY_STATE, formData({ ...data, adminNote: "Please add a screenshot" }));
+    expect(result).toEqual({ ok: "revision" });
+    expect(resolveEventUseCase).toHaveBeenCalledWith({ ...data, outcome: "revision", adminNote: "Please add a screenshot" });
+    await submitEventProofAction(EMPTY_STATE, formData({ ...data, proof: "Screenshot added" }));
+    expect(submitEventProofUseCase).toHaveBeenCalledWith({ ...data, proof: "Screenshot added" });
+  });
+
   it("approves the named submission with the note the judge typed", async () => {
     const result = await approveEventAction(
       EMPTY_STATE,
-      formData({ playerEventId: "pe-1", adminNote: "clearly proven" }),
+      formData({ playerEventId: "pe-1", adminNote: "clearly proven", submittedAt: "2026-10-12T10:00:00.000Z" }),
     );
     expect(vi.mocked(resolveEventUseCase)).toHaveBeenCalledWith({
       playerEventId: "pe-1",
       outcome: "approved",
+      submittedAt: "2026-10-12T10:00:00.000Z",
       adminNote: "clearly proven",
     });
     expect(result).toEqual({ ok: "approved" });
@@ -102,6 +114,7 @@ describe("single-item judging", () => {
     expect(vi.mocked(resolveEventUseCase)).toHaveBeenCalledWith({
       playerEventId: "pe-2",
       outcome: "rejected",
+      submittedAt: "",
       adminNote: "",
     });
     expect(result).toEqual({ ok: "rejected" });
@@ -115,6 +128,14 @@ describe("single-item judging", () => {
 });
 
 describe("bulk verdicts", () => {
+  it("matches each decision to the version the judge saw", async () => {
+    const a = "2026-10-12T10:00:00.000Z";
+    const b = "2026-10-12T11:00:00.000Z";
+    await approveAllEventsAction(formData({ ids: `pe-1@${a},pe-2@${b}` }));
+    expect(resolveEventUseCase).toHaveBeenCalledWith({ playerEventId: "pe-1", submittedAt: a, outcome: "approved", adminNote: null });
+    expect(resolveEventUseCase).toHaveBeenCalledWith({ playerEventId: "pe-2", submittedAt: b, outcome: "approved", adminNote: null });
+  });
+
   it("does nothing at all when no ids were submitted", async () => {
     await expect(approveAllEventsAction(formData({ ids: "" }))).resolves.toBeUndefined();
     expect(vi.mocked(resolveEventUseCase)).not.toHaveBeenCalled();

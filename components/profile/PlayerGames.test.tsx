@@ -55,6 +55,20 @@ function renderGames(games: PlayerGameRow[]) {
 afterEach(cleanup);
 
 describe("PlayerGames", () => {
+  it("does not offer an editor in public history, and allows withdrawal when a season has ended", () => {
+    const c = t.core.dashboard.company;
+    const view = renderGames([row({ id: "g1" })]);
+    expect(screen.queryByText(c.add)).toBeNull();
+    expect(screen.queryByText(c.highlight)).toBeNull();
+    view.unmount();
+    renderGames([row({ id: "g1", tipEditor: { body: "Save your fuel.", canShare: false } })]);
+    fireEvent.click(screen.getByText(c.edit));
+    expect(screen.getByText("Save your fuel.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: c.remove })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: c.prompt })).toBeNull();
+    expect(screen.queryByText(c.highlight)).toBeNull();
+  });
+
   it("renders the empty state when there are no rolls", () => {
     renderGames([]);
     expect(screen.getByText(t.profile.games.empty)).toBeTruthy();

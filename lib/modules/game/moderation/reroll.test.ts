@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  adminAuditLog,
   eventLog,
   rerollRequests,
   type GameRoll,
@@ -25,6 +26,7 @@ const dbFake = vi.hoisted(() => {
     then(onFulfilled: (rows: unknown[]) => unknown): Promise<unknown>;
   }
   const selectResults: unknown[][] = [];
+  const claims: unknown[][] = [];
   const updates: { table: unknown; values: Record<string, unknown> }[] = [];
   const inserts: { table: unknown; values: Record<string, unknown> }[] = [];
   function chain(resolve: () => unknown[]): Chain {
@@ -45,6 +47,7 @@ const dbFake = vi.hoisted(() => {
     select: () => chain(() => selectResults.shift() ?? []),
     update: (table: unknown) => {
       const c = chain(() => []);
+      c.returning = () => chain(() => claims.shift() ?? [{ id: "req-1" }]);
       c.set = (values: Record<string, unknown>) => {
         updates.push({ table, values });
         return c;
@@ -64,10 +67,12 @@ const dbFake = vi.hoisted(() => {
   return {
     db,
     selectResults,
+    claims,
     updates,
     inserts,
     reset: () => {
       selectResults.length = 0;
+      claims.length = 0;
       updates.length = 0;
       inserts.length = 0;
     },
@@ -89,6 +94,7 @@ vi.mock("@/lib/infrastructure/logger", () => logger);
 const catalogRepo = vi.hoisted(() => ({
   getRerollRequestById: vi.fn(),
   countRerollsForGame: vi.fn(),
+  lockOpenRoll: vi.fn(),
 }));
 vi.mock("@/lib/modules/catalog/repository", () => catalogRepo);
 
@@ -107,6 +113,7 @@ function rerollRequest(overrides: Partial<RerollRequest> = {}): RerollRequest {
     seasonPlayerId: "sp-1",
     gameRollId: "roll-1",
     reason: "the game was not in the pool genre I wanted",
+    technical: false,
     status: "pending",
     adminNote: null,
     requestedAt: new Date(0),
@@ -173,9 +180,76 @@ beforeEach(() => {
   catalogRepo.getRerollRequestById.mockReset();
   catalogRepo.countRerollsForGame.mockReset();
   catalogRepo.countRerollsForGame.mockResolvedValue(0);
+  catalogRepo.lockOpenRoll.mockReset().mockResolvedValue(true);
   seasons.getSeasonById.mockReset();
   notifications.notifyUser.mockReset();
   notifications.notifyUser.mockResolvedValue(null);
+});
+
+describe("technical reroll moderation", () => {
+  beforeEach(() => {
+    session.getCurrentUser.mockResolvedValue(ACTOR);
+    catalogRepo.getRerollRequestById.mockResolvedValue(rerollRequest({ technical: true }));
+    seasons.getSeasonById.mockResolvedValue(season({ rerolls: {
+      allowed: false, limitPerGame: 1, requireApproval: false, technicalReplacements: true,
+    } }));
+  });
+
+  it("grants individual permission outside ordinary limits and audits the decision", async () => {
+    dbFake.selectResults.push([gameRoll()], [seasonPlayer({ rerollsUsed: 1 })]);
+    await approveRerollRequest("req-1");
+    expect(catalogRepo.countRerollsForGame).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toContainEqual({ table: eventLog, values: expect.objectContaining({
+      eventType: "reroll_approved", payload: { gameId: "game-1", requestId: "req-1", technical: true },
+    }) });
+    expect(dbFake.inserts).toContainEqual({ table: adminAuditLog, values: expect.objectContaining({
+      actorId: ACTOR.id, actionType: "reroll_approved", targetId: "req-1", payload: expect.objectContaining({ technical: true }),
+    }) });
+    expect(notifications.notifyUser).toHaveBeenCalledWith("user-1", "reroll_approved", expect.objectContaining({
+      requestId: "req-1", data: { technical: true },
+    }));
+  });
+
+  it("keeps the rejection explanation in the record and private notice", async () => {
+    const note = "Please use the provided account.";
+    dbFake.selectResults.push([seasonPlayer()], [gameRoll()]);
+    await rejectRerollRequest("req-1", note);
+    expect(dbFake.updates).toContainEqual({ table: rerollRequests, values: expect.objectContaining({ adminNote: note }) });
+    expect(dbFake.inserts).toContainEqual({ table: eventLog, values: expect.objectContaining({
+      eventType: "reroll_rejected", payload: { gameId: "game-1", requestId: "req-1", technical: true },
+    }) });
+    expect(dbFake.inserts).toContainEqual({ table: adminAuditLog, values: expect.objectContaining({
+      actorId: ACTOR.id, actionType: "reroll_rejected", targetId: "req-1", payload: expect.objectContaining({ technical: true }),
+    }) });
+    expect(notifications.notifyUser).toHaveBeenCalledWith("user-1", "reroll_rejected", expect.objectContaining({
+      requestId: "req-1", adminNote: note, data: { technical: true },
+    }));
+  });
+
+  it("does not grant a replacement after the feature is switched off", async () => {
+    dbFake.selectResults.push([gameRoll()], [seasonPlayer()]);
+    seasons.getSeasonById.mockResolvedValue(season());
+    await expect(approveRerollRequest("req-1")).rejects.toMatchObject({ code: "gameNotAllowed" });
+    expect(dbFake.updates).toEqual([]);
+    expect(notifications.notifyUser).not.toHaveBeenCalled();
+  });
+
+  it("refuses either bulk verdict even when the form includes a technical request", async () => {
+    await expect(approveRerollRequest("req-1", { ordinaryOnly: true })).rejects.toMatchObject({ code: "gameNotAllowed" });
+    await expect(rejectRerollRequest("req-1", "shared reason", { ordinaryOnly: true })).rejects.toMatchObject({ code: "gameNotAllowed" });
+    expect(dbFake.updates).toEqual([]);
+    expect(notifications.notifyUser).not.toHaveBeenCalled();
+  });
+
+  it.each(["approve", "reject"])("does not publish a second decision if a competing %s lost the claim", async (verdict) => {
+    if (verdict === "approve") dbFake.selectResults.push([gameRoll()], [seasonPlayer()]);
+    else dbFake.selectResults.push([seasonPlayer()], [gameRoll()]);
+    dbFake.claims.push([]);
+    await expect(verdict === "approve" ? approveRerollRequest("req-1") : rejectRerollRequest("req-1", "valid reason"))
+      .rejects.toMatchObject({ code: "gameRerollRequestNotFound" });
+    expect(dbFake.inserts).toEqual([]);
+    expect(notifications.notifyUser).not.toHaveBeenCalled();
+  });
 });
 
 describe("approveRerollRequest", () => {

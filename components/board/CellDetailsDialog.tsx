@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeftIcon, ArrowRightIcon, ArrowTopRightOnSquareIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { ArrowLeftIcon, ArrowRightIcon, ArrowTopRightOnSquareIcon, FlagIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { Modal } from "@/components/ui/Modal";
 import type { BoardObjectView } from "@/lib/engine/types";
 import { useI18n } from "@/lib/i18n/client";
@@ -13,7 +13,7 @@ import { CELL_THEME } from "./cell-theme";
 import { CellTypeIcon } from "./CellTypeIcon";
 
 export function CellDetailsDialog({
-  cells, position, players, objects = [], settings, onChange, onClose, boardHref,
+  cells, position, players, objects = [], settings, onChange, onClose, boardHref, goal, onGoal,
 }: {
   cells: readonly InspectableCell[];
   position: number | null;
@@ -23,6 +23,8 @@ export function CellDetailsDialog({
   onChange: (position: number) => void;
   onClose: () => void;
   boardHref?: string;
+  goal?: number | null;
+  onGoal?: (position: number | null) => void;
 }) {
   const { t } = useI18n();
   const index = position === null ? -1 : cells.findIndex((cell) => cell.position === position);
@@ -49,6 +51,11 @@ export function CellDetailsDialog({
           </button>
         </div>
         <CellLanding cell={cell} settings={settings} />
+        {onGoal && <button type="button" className="hud-btn hud-btn-primary mt-3 inline-flex min-h-11 items-center gap-2"
+          onClick={() => { onGoal(goal === position ? null : position); onClose(); }}>
+          <FlagIcon className="size-4" aria-hidden />
+          {goal === position ? t.board.field.clear : t.board.field.set}
+        </button>}
         {here.length > 0 && <section className="mt-4">
           <h3 className="mb-2 font-display text-sm uppercase tracking-wide">{labels.object}</h3>
           <MapObjectList objects={here} />

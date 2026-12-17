@@ -159,6 +159,8 @@
 .result p { flex: 1; font-size: 16px; }
 .result strong { font-weight: 600; }
 .compact .window { aspect-ratio: 2.5; }
+.compact .terrain { filter: saturate(.72) brightness(.9); }
+.compact .terrain:is(:focus-visible, :hover), .compact .world:has(.traveller) .terrain { filter: none; }
 @container (max-width: 600px) {
   .biomes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .biomes button { gap: 7px; padding: 6px 9px; }
@@ -178,3 +180,17 @@
   .controls button { padding: 3px 5px; }
   .plate { min-width: 27px; padding: 1px 3px; height: 24px; font-size: 13px; }
 }
+/* HQ keeps the illustrated sector, with the full map's landmarks as shortcuts. */
+.compact .biomes { grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); }
+.compact .biomes button { min-height: 44px; padding: 4px; justify-content: center; }
+.compact .biomes:has(> :nth-child(3):last-child) > :last-child { grid-column: auto; }
+.compact .playerBiome { position: absolute; right: 4px; bottom: 4px; }
+.compact .biomeText, .compact .tools button span {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+.compact .caption { padding: 5px 10px; }
+.compact .caption h2 { font-size: 17px; }
+.compact .caption span { letter-spacing: .07em; }
+.compact .tools, .compact .navigation { gap: 0; }
+.compact .tools button, .compact .navigation button { min-height: 44px; }

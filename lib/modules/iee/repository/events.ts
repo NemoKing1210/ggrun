@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
 import {
@@ -37,9 +37,10 @@ export async function getEventTemplateByKey(
 
 export async function getEventTemplatesByKeys(
   keys: readonly string[],
+  tx: Db = db,
 ): Promise<EventTemplate[]> {
   if (keys.length === 0) return [];
-  return db
+  return tx
     .select()
     .from(eventTemplates)
     .where(
@@ -137,8 +138,9 @@ export async function assignEvent(
 /** Event keys the participant already has — excludes them from the pool. */
 export async function getAssignedEventKeys(
   seasonPlayerId: string,
+  tx: Db = db,
 ): Promise<string[]> {
-  const rows = await db
+  const rows = await tx
     .select({ key: playerEvents.eventKey })
     .from(playerEvents)
     .where(eq(playerEvents.seasonPlayerId, seasonPlayerId));
@@ -171,14 +173,46 @@ export async function getPlayerEvent(id: string): Promise<PlayerEventRow | null>
 export async function submitEventProof(
   id: string,
   proof: string | null,
+  previous: Date | null,
   tx: Db = db,
 ): Promise<PlayerEventRow | null> {
+  const now = new Date();
+  // The submission time doubles as a version for the next round of judging.
+  const submittedAt = previous && previous >= now ? new Date(previous.getTime() + 1) : now;
   const rows = await tx
     .update(playerEvents)
-    .set({ proof, status: "submitted", submittedAt: new Date() })
-    .where(and(eq(playerEvents.id, id), eq(playerEvents.status, "assigned")))
+    .set({ proof, status: "submitted", submittedAt })
+    .where(and(
+      eq(playerEvents.id, id),
+      eq(playerEvents.status, "assigned"),
+      previous ? eq(playerEvents.submittedAt, previous) : isNull(playerEvents.submittedAt),
+      or(isNull(playerEvents.dueAt), gte(playerEvents.dueAt, now)),
+    ))
     .returning();
   return rows[0] ?? null;
+}
+
+/** An old queue tab cannot resolve a later submission for the same challenge. */
+function pendingSubmission(id: string, submittedAt: Date) {
+  return and(
+    eq(playerEvents.id, id),
+    eq(playerEvents.status, "submitted"),
+    eq(playerEvents.submittedAt, submittedAt),
+  );
+}
+
+export async function returnEventForRevision(
+  id: string,
+  submittedAt: Date,
+  adminNote: string,
+  dueAt: Date | null,
+  tx: Db,
+): Promise<PlayerEventRow | null> {
+  const [row] = await tx.update(playerEvents)
+    .set({ status: "assigned", adminNote, dueAt })
+    .where(pendingSubmission(id, submittedAt))
+    .returning();
+  return row ?? null;
 }
 
 export async function resolveEvent(
@@ -186,17 +220,13 @@ export async function resolveEvent(
   outcome: "approved" | "rejected",
   resolvedBy: string,
   adminNote: string | null,
+  submittedAt: Date,
   tx: Db = db,
 ): Promise<PlayerEventRow | null> {
   const rows = await tx
     .update(playerEvents)
     .set({ status: outcome, adminNote, resolvedBy, resolvedAt: new Date() })
-    .where(
-      and(
-        eq(playerEvents.id, id),
-        or(eq(playerEvents.status, "submitted"), eq(playerEvents.status, "assigned")),
-      ),
-    )
+    .where(pendingSubmission(id, submittedAt))
     .returning();
   return rows[0] ?? null;
 }
@@ -233,17 +263,16 @@ export async function countPendingEventSubmissions(): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
-export async function listPendingEventSubmissions(): Promise<
-  Array<PlayerEventRow & { username: string }>
-> {
+export async function listPendingEventSubmissions() {
   const rows = await db
-    .select({ row: playerEvents, username: users.username })
+    .select({ row: playerEvents, username: users.username, seasonStatus: seasons.status, config: seasons.config })
     .from(playerEvents)
     .innerJoin(seasonPlayers, eq(seasonPlayers.id, playerEvents.seasonPlayerId))
+    .innerJoin(seasons, eq(seasons.id, playerEvents.seasonId))
     .innerJoin(users, eq(users.id, seasonPlayers.playerId))
     .where(eq(playerEvents.status, "submitted"))
     .orderBy(asc(playerEvents.submittedAt));
-  return rows.map((r) => ({ ...r.row, username: r.username }));
+  return rows.map(({ row, ...context }) => ({ ...row, ...context }));
 }
 
 /** Assignments with no deadline, for admin views that filter on it. */

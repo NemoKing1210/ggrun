@@ -8,6 +8,7 @@ import {
   gamesCatalog,
   ledgerEntries,
   moves,
+  playerMilestones,
   seasonPlayers,
   type GameRoll,
   type IeeDecisionRow,
@@ -33,6 +34,7 @@ import {
   type TurnCell,
   type WheelOutcome,
 } from "@/lib/engine";
+import { crossedMilestones } from "@/lib/engine/board/milestones";
 import type { DecisionChoice, DecisionOption } from "@/lib/engine/iee/resolve/decisions";
 
 import * as executor from "@/lib/modules/iee/executor";
@@ -60,7 +62,9 @@ import {
 } from "@/lib/modules/iee/turn";
 
 import { GameLoopError } from "./errors";
+import { assertReportAvailable, lockForReport } from "./report-guard";
 import { assignEventFromCell } from "./events";
+import { commitStop, type StopPlan } from "./tactical-stops";
 import {
   applyWheels,
   loadTurnHooks,
@@ -104,12 +108,16 @@ import {
 export interface ResolvedTurnInput {
   sp: SeasonPlayer;
   roll: GameRoll;
+  /** The pending request that this judge is approving, if any. */
+  completionRequestId?: string;
   /** Never "rerolled" — a reroll does not resolve a turn. */
   outcome: Exclude<RollOutcome, "rerolled">;
   /** Player's comment, or the required reason for a drop. */
   notes: string | null;
   /** 1-10, passes only. */
   rating: number | null;
+  stop?: StopPlan;
+  bypass?: string;
   config: SeasonConfig;
   /**
    * Extra writes for this same transaction, run before the feed batch — or, when
@@ -203,6 +211,8 @@ export async function applyResolvedTurn(
     setting,
     outcome,
     dice: diceDraws.rng,
+    stopAt: input.stop?.target,
+    bypass: input.bypass,
     rules: ruleDraws.rng,
     ...(reacting
       ? {
@@ -246,6 +256,8 @@ async function pauseForReaction(
     outcome: input.outcome,
     notes: input.notes,
     rating: input.rating,
+    ...(input.stop ? { stop: input.stop } : {}),
+    ...(input.bypass ? { bypass: input.bypass } : {}),
     ...(input.feedExtra ? { feedExtra: input.feedExtra } : {}),
     view: {
       faces: [...window.view.faces],
@@ -254,7 +266,7 @@ async function pauseForReaction(
       result: played.result,
       from: sp.position,
       to: played.movedTo,
-      cellType: played.moveCancelled ? null : (setting.cellAt(played.movedTo)?.cellType ?? null),
+      cellType: played.moveCancelled ? null : played.bypassed ? "normal" : (setting.cellAt(played.movedTo)?.cellType ?? null),
       rules: diceRulesOf(window.view.rules),
     },
     draws: { dice: [...draws.dice], hooks: [...draws.hooks], diceAt: window.diceAt, hooksAt: window.hooksAt },
@@ -262,6 +274,7 @@ async function pauseForReaction(
   };
   const decisions: DecisionNote[] = [];
   const opened = await db.transaction(async (tx) => {
+    await lockForReport(tx, sp.id, input.roll.id, input.completionRequestId);
     const exec = await executionContext({
       tx,
       seasonId: sp.seasonId,
@@ -340,6 +353,8 @@ export async function answerReactionWindow(input: {
     setting,
     outcome: context.outcome,
     dice: diceRng,
+    stopAt: context.stop?.target,
+    bypass: context.bypass,
     rules: ruleRng,
     react: (view) => {
       // Asked again as it was asked, so the rules draw what they drew then.
@@ -361,6 +376,7 @@ export async function answerReactionWindow(input: {
     outcome: context.outcome,
     notes: context.notes,
     rating: context.rating,
+    ...(context.stop ? { stop: context.stop } : {}),
     config,
     ...(context.feedExtra ? { feedExtra: context.feedExtra } : {}),
     setting,
@@ -416,6 +432,8 @@ async function playOnce(input: {
   config: SeasonConfig;
   setting: TurnSetting;
   outcome: "passed" | "dropped";
+  stopAt?: number;
+  bypass?: string;
   /** The dice's draws, and the rules'. */
   dice: () => number;
   rules: () => number;
@@ -441,6 +459,8 @@ async function playOnce(input: {
     streakDrop: sp.streakDrop,
     config,
     turn: turnBase,
+    stopAt: input.stopAt,
+    bypass: input.bypass,
     cellAt: setting.cellAt,
     hooks: hooks.run,
     diceRng: () => input.dice,
@@ -555,6 +575,11 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
       .returning({ id: gameRolls.id });
     // Concurrent resolutions must not write (or broadcast) a second move for the same roll.
     if (!claimedRoll) throw new GameLoopError("gameRollAlreadyResolved");
+    // UPDATE holds the same lock as a request. A concurrent submission may have won it first.
+    await assertReportAvailable(sp.id, roll.id, tx, {
+      completionRequestId: t.completionRequestId,
+      answeringReaction: !!t.beforeSettle,
+    });
     const [move] = await tx
       .insert(moves)
       .values({
@@ -566,6 +591,14 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
         cellLandedType: landedType as never,
       })
       .returning({ id: moves.id });
+    if (played.stoppedByChoice && t.stop) await commitStop(tx, t.stop, move!.id);
+    // Keep the first crossing when a runner drops back and reaches the same stop again.
+    const crossings = moveCancelled ? [] : crossedMilestones(config, sp.position, finalPosition);
+    if (crossings.length > 0) {
+      await tx.insert(playerMilestones)
+        .values(crossings.map((position) => ({ seasonPlayerId: sp.id, moveId: move!.id, position })))
+        .onConflictDoNothing();
+    }
     if (played.moveLedger) {
       await tx.insert(ledgerEntries).values({
         seasonPlayerId: sp.id,
@@ -732,6 +765,8 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
           to: finalPosition,
           dice: played.diceResults,
           cellType: landedType,
+          ...(played.stoppedByChoice && t.stop ? { stoppedAt: t.stop.target } : {}),
+          ...(played.bypassed ? { bypassed: true } : {}),
         },
       },
       ...followingRows,

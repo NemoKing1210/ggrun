@@ -1,11 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
+import { ArrowTopRightOnSquareIcon, ChevronDownIcon, MapIcon } from "@heroicons/react/24/outline";
 import { motion, useReducedMotion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { AdventureMap, type AdventureMapProps } from "@/components/board/adventure/AdventureMap";
+import { FieldWatch } from "./FieldWatch";
+import { RouteField } from "@/components/board/field/RouteField";
+import { MilestoneStrip, type RouteMilestones } from "@/components/board/field/Milestones";
+import { Lighthouse } from "@/components/board/Lighthouse";
+import type { LighthouseProgress } from "@/lib/modules/season/service/lighthouse";
+import type { ExpeditionSite } from "@/lib/modules/game/service/expedition";
+import { useFieldGoal } from "@/components/board/field/use-field-goal";
+import type { PassRules } from "@/components/board/field/plan";
+import type { AdventureMapProps } from "@/components/board/adventure/AdventureMap";
 import { useBoardJourneys } from "@/components/board/adventure/use-board-journeys";
 import { CellDetailsDialog } from "@/components/board/CellDetailsDialog";
 import type { CellGuideSettings, InspectableCell } from "@/components/board/cell-guide";
@@ -13,7 +21,6 @@ import { WheelOverlay, type WheelEntries } from "@/components/game/WheelOverlay"
 import { useRealtimeEvent } from "@/components/realtime/realtime-provider";
 import type { WheelOutcome } from "@/lib/engine";
 import { useI18n } from "@/lib/i18n/client";
-import { format } from "@/lib/i18n/format";
 import { userRoom } from "@/lib/realtime/protocol";
 import { TurnFeedbackContext, type TurnFeedbackResult } from "./turn-feedback";
 
@@ -21,6 +28,11 @@ type Player = AdventureMapProps["players"][number];
 type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme" | "route"> & {
   cells: readonly InspectableCell[];
   cellSettings?: CellGuideSettings;
+  rules?: PassRules;
+  milestones?: RouteMilestones;
+  lighthouse?: LighthouseProgress;
+  sites?: ExpeditionSite[];
+  expedition?: ReactNode;
   player: Player;
   roster?: readonly Player[];
   userId: string;
@@ -28,19 +40,30 @@ type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme" | "route"> & {
   seasonSlug: string;
   entries: WheelEntries;
   children: ReactNode;
+  equipment?: ReactNode;
+  challenges?: ReactNode;
 };
 
 /** A brief look at the confirmed faces before the token starts its journey. */
 const DICE_RESULT_MS = 600;
 
-export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlug, cells, cellSettings, loop, objects, theme, route, entries, children }: Props) {
-  const { t, locale } = useI18n();
+export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlug, cells, cellSettings, rules, milestones, lighthouse, sites, expedition, loop, objects, theme, route, entries, children, equipment, challenges }: Props) {
+  const { t } = useI18n();
+  const { goal, setGoal } = useFieldGoal(seasonId, player.seasonPlayerId);
+  const [watchRequest, setWatchRequest] = useState<{ id: string }>();
   const reduced = useReducedMotion();
   const localRequest = useRef<Promise<TurnFeedbackResult> | null>(null);
   const [rewards, setRewards] = useState<{ journeyId?: string; wheel: WheelOutcome }[]>([]);
   const [shownDiceId, setShownDiceId] = useState<string>();
   const [inspectedPosition, setInspectedPosition] = useState<number>();
   const [cellOpen, setCellOpen] = useState(false);
+  const [openInventories, setOpenInventories] = useState(0);
+  const inventoryOpen = openInventories > 0;
+  const holdInventory = useCallback(() => {
+    setOpenInventories((n) => n + 1);
+    return () => setOpenInventories((n) => n - 1);
+  }, []);
+  const [collapsed, setCollapsed] = useState(false);
   const [focusedTurnId, setFocusedTurnId] = useState<string>();
   const [readingScene, setReadingScene] = useState<string | null>(null);
   const preferredScene = focusedTurnId ?? player.seasonPlayerId;
@@ -51,6 +74,7 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
     setReadingScene((current) => open ? sceneKey : current === sceneKey ? null : current);
   }, [sceneKey]);
   const lastLocalTurn = useRef<string>(undefined);
+  const lastRevealedTurn = useRef<string>(undefined);
   const receivedRewards = useRef<string[]>([]);
   const sceneRef = useRef<HTMLDivElement>(null);
   const hasScene = cells.length > 0;
@@ -68,6 +92,7 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
         localRequest.current = null;
         lastLocalTurn.current = move.id;
         setFocusedTurnId(move.id);
+        setWatchRequest(undefined);
         setCellOpen(false);
         setInspectedPosition(undefined);
       }
@@ -91,22 +116,24 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
       if (localRequest.current === response) localRequest.current = null;
     }
   }, [receive]);
-  const feedback = useMemo(() => ({ capture, confirmedTurnId: focusedTurnId }), [capture, focusedTurnId]);
+  const feedback = useMemo(() => ({ capture, confirmedTurnId: focusedTurnId, holdInventory, goal }), [capture, focusedTurnId, holdInventory, goal]);
 
   // A judge's decision or another tab can move this player while they are reading.
   // Bring the map into view only when this tab submitted the completed turn.
   useEffect(() => {
     const scene = sceneRef.current;
-    if (!focusedTurnId || sceneKey !== focusedTurnId || !scene || document.hidden) return;
+    if (!focusedTurnId || sceneKey !== focusedTurnId || !scene || document.hidden || inventoryOpen) return;
+    if (lastRevealedTurn.current === focusedTurnId) return;
+    lastRevealedTurn.current = focusedTurnId;
     const rect = scene.getBoundingClientRect();
     if (rect.top >= window.innerHeight || rect.bottom < 0) {
       scene.focus({ preventScroll: true });
       scene.scrollIntoView({ block: "nearest", behavior: "instant" });
     }
-  }, [focusedTurnId, sceneKey]);
+  }, [focusedTurnId, sceneKey, inventoryOpen]);
 
   const reward = rewards[0];
-  const showWheel = reward && !cellOpen && readingScene === null && (!hasScene || !reward.journeyId || settled(reward.journeyId) || !pending);
+  const showWheel = reward && !inventoryOpen && !cellOpen && readingScene === null && (!hasScene || !reward.journeyId || settled(reward.journeyId) || !pending);
   // Another confirmed move can arrive while the player is reading the previous reward.
   const journey = showWheel ? undefined : nextJourney;
   const hasDice = Boolean(journey?.dice.length);
@@ -120,56 +147,86 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
 
   const position = readingDice && journey ? journey.from : (positions.get(player.seasonPlayerId) ?? player.position);
   const focusedPosition = inspectedPosition ?? position;
-  const cell = cells.find((candidate) => candidate.position === focusedPosition);
-  const object = objects?.find((candidate) => candidate.cell === focusedPosition);
   const scenePlayers = players.map((participant) => participant.seasonPlayerId === player.seasonPlayerId
     ? { ...participant, position } : participant);
   const seasonPath = `/seasons/${encodeURIComponent(seasonSlug)}`;
   const boardHref = `${seasonPath}/board?cell=${focusedPosition}#adventure-map`;
+  // Keep the map mounted so playback, manual exploration and its focus target
+  // survive a collapse. A confirmed move temporarily brings the route back.
+  const expanded = !collapsed || !!journey || cellOpen || readingScene !== null;
 
   return (
     <TurnFeedbackContext.Provider value={feedback}>
-      {children}
-      {hasScene ? (
-        <div ref={sceneRef} tabIndex={-1} className="min-w-0">
-          {journey && hasDice ? (
-            <div key={journey.id} role="status" className="flex flex-wrap items-center gap-2 border border-b-0 border-amber/40 bg-raised px-3 py-2">
-              <span className="font-mono text-xs uppercase tracking-widest text-dim">{t.core.dashboard.dicePanelResult}</span>
-              {journey.dice.map((face, index) => (
-                <motion.strong
-                  key={index} aria-hidden
-                  initial={reduced ? false : { opacity: 0, rotateX: -65 }}
-                  animate={{ opacity: 1, rotateX: 0 }}
-                  transition={{ duration: 0.16 }}
-                  className="ammo-counter inline-grid min-h-8 min-w-8 place-items-center border border-amber/50 bg-amber/10 px-1.5 text-lg text-amber"
-                >{face}</motion.strong>
-              ))}
-              <span className="sr-only">{journey.dice.join(" + ")}</span>
-              {journey.dice.length > 1 ? <span className="font-mono text-sm">= {journey.dice.reduce((sum, face) => sum + face, 0)}</span> : null}
-            </div>
-          ) : null}
-          <AdventureMap
-            key={`scene-${sceneKey}`}
-            cells={cells} loop={loop} objects={objects} theme={theme} route={route} compact
-            players={scenePlayers} focusPlayerId={player.seasonPlayerId} rulesHref={`${seasonPath}/rules`}
-            journey={readingDice ? undefined : journey} onJourneyComplete={complete}
-            onReferenceOpenChange={onReferenceOpenChange}
-            onSelectCell={(pos) => { setInspectedPosition(pos); setCellOpen(true); }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border border-t-0 border-[#3d3d34] bg-raised px-3 py-2">
-            <div aria-live="polite" className="min-w-0">
-              {cell ? <p className="font-mono text-sm"><span className="text-amber">#{cell.position}</span> · {t.core.cellTypes[cell.cellType]}{cell.label ? ` · ${cell.label}` : ""}</p> : null}
-              {object ? <p className="text-base text-dim">{format(t.board.cell.objectOn, { name: object.name[locale] || object.name.ru, owner: object.owner ? (object.owner.displayName ?? object.owner.username) : "—" })}</p> : null}
-            </div>
-            {!cellOpen && <Link href={boardHref} className="hud-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
-              {t.board.adventure.openBoard}<ArrowTopRightOnSquareIcon className="size-3.5" aria-hidden />
+      <div className={`grid items-start gap-4 ${hasScene || equipment || challenges ? "md:grid-cols-[minmax(0,1.8fr)_minmax(290px,1fr)]" : ""}`}>
+        <div className="grid min-w-0 gap-4">
+          {children}
+        </div>
+        {(hasScene || equipment || challenges) && <div className="grid min-w-0 gap-4">
+          {equipment}
+          {hasScene && <FieldWatch players={scenePlayers} selfId={player.seasonPlayerId}
+            onWatch={(id) => {
+              setCollapsed(false);
+              setWatchRequest({ id });
+              setInspectedPosition(undefined);
+              sceneRef.current?.scrollIntoView?.({ block: "start", behavior: reduced ? "instant" : "smooth" });
+            }} />}
+          {challenges && <div id="hq-challenges" className="scroll-mt-24">{challenges}</div>}
+        </div>}
+      </div>
+      <Lighthouse progress={lighthouse} participant />
+      {expedition}
+      {hasScene && (
+        <section id="hq-field" ref={sceneRef} tabIndex={-1} className="min-w-0 scroll-mt-24"
+          onFocus={(event) => {
+            if (event.target === event.currentTarget && window.location.hash === "#hq-field") setCollapsed(false);
+          }}>
+          <div className="flex items-center gap-2 border border-[#44443b] bg-raised px-3">
+            <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left font-display text-sm uppercase tracking-wide hover:text-amber"
+              aria-expanded={expanded} disabled={!!journey} onClick={() => setCollapsed(!collapsed)}>
+              <MapIcon className="size-4 shrink-0 text-amber" aria-hidden />
+              {t.core.dashboard.route}{" "}
+              <span className="font-mono text-amber">{`#${position}`}</span>
+              <ChevronDownIcon className={`size-3.5 shrink-0 ${expanded ? "rotate-180" : ""}`} aria-hidden />
+            </button>
+            {!cellOpen && <Link href={boardHref} className="inline-flex min-h-11 items-center gap-1 text-sm text-zinc-300 hover:text-amber">
+              {t.board.adventure.openBoard}<ArrowTopRightOnSquareIcon className="size-4 shrink-0" aria-hidden />
             </Link>}
           </div>
-          <CellDetailsDialog cells={cells} position={cellOpen ? focusedPosition : null} players={scenePlayers}
-            objects={objects} settings={cellSettings} boardHref={boardHref}
-            onChange={setInspectedPosition} onClose={() => setCellOpen(false)} />
-        </div>
-      ) : null}
+          {!expanded && !loop && <MilestoneStrip milestones={milestones} position={position} />}
+          <div hidden={!expanded}>
+            {journey && hasDice ? (
+              <div key={journey.id} role="status" className="flex flex-wrap items-center gap-2 border border-b-0 border-amber/40 bg-raised px-3 py-2">
+                <span className="font-mono text-xs uppercase tracking-widest text-dim">{t.core.dashboard.dicePanelResult}</span>
+                {journey.dice.map((face, index) => (
+                  <motion.strong
+                    key={index} aria-hidden
+                    initial={reduced ? false : { opacity: 0, rotateX: -65 }}
+                    animate={{ opacity: 1, rotateX: 0 }}
+                    transition={{ duration: 0.16 }}
+                    className="ammo-counter inline-grid min-h-8 min-w-8 place-items-center border border-amber/50 bg-amber/10 px-1.5 text-lg text-amber"
+                  >{face}</motion.strong>
+                ))}
+                <span className="sr-only">{journey.dice.join(" + ")}</span>
+                {journey.dice.length > 1 ? <span className="font-mono text-sm">= {journey.dice.reduce((sum, face) => sum + face, 0)}</span> : null}
+              </div>
+            ) : null}
+            <RouteField
+              key={`scene-${sceneKey}`}
+              cells={cells} loop={loop} objects={objects} theme={theme} route={route}
+              settings={cellSettings} rules={rules} goal={goal} setGoal={setGoal} watchRequest={watchRequest}
+              milestones={expanded ? milestones : undefined}
+              sites={sites}
+              players={scenePlayers} focusPlayerId={player.seasonPlayerId} rulesHref={`${seasonPath}/rules`}
+              journey={readingDice ? undefined : journey} onJourneyComplete={complete}
+              onReferenceOpenChange={onReferenceOpenChange}
+              onSelectCell={(pos) => { setInspectedPosition(pos); setCellOpen(true); }}
+            />
+            <CellDetailsDialog goal={goal} onGoal={setGoal} cells={cells} position={cellOpen ? focusedPosition : null} players={scenePlayers}
+              objects={objects} settings={cellSettings} boardHref={boardHref}
+              onChange={setInspectedPosition} onClose={() => setCellOpen(false)} />
+          </div>
+        </section>
+      )}
       <WheelOverlay entries={entries} outcome={showWheel ? reward.wheel : null} onClose={() => setRewards((queue) => queue.slice(1))} />
     </TurnFeedbackContext.Provider>
   );

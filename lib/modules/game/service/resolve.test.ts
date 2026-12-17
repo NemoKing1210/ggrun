@@ -10,6 +10,7 @@ import { resolveGameRoll } from "./resolve";
 const dbFake = vi.hoisted(() => {
   interface Chain {
     from(...args: unknown[]): Chain;
+    leftJoin(...args: unknown[]): Chain;
     where(...args: unknown[]): Chain;
     orderBy(...args: unknown[]): Chain;
     limit(...args: unknown[]): Chain;
@@ -24,6 +25,7 @@ const dbFake = vi.hoisted(() => {
   function chain(resolve: () => unknown[]): Chain {
     const c: Chain = {
       from: () => c,
+      leftJoin: () => c,
       where: () => c,
       orderBy: () => c,
       limit: () => c,
@@ -79,7 +81,7 @@ const logger = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/infrastructure/logger", () => logger);
 
-const seasons = vi.hoisted(() => ({ getSeasonById: vi.fn() }));
+const seasons = vi.hoisted(() => ({ getSeasonById: vi.fn(), getMainBoard: vi.fn(), getBoardCells: vi.fn() }));
 vi.mock("@/lib/modules/season/repository/seasons", () => seasons);
 
 const catalogRepo = vi.hoisted(() => ({
@@ -90,6 +92,7 @@ const catalogRepo = vi.hoisted(() => ({
   getApprovedRerollForRoll: vi.fn(),
   getPendingCompletionForRoll: vi.fn(),
   getPendingRerollForRoll: vi.fn(),
+  lockOpenRoll: vi.fn(),
 }));
 vi.mock("@/lib/modules/catalog/repository", async (importOriginal) => ({
   ...(await importOriginal<typeof CatalogRepository>()),
@@ -174,6 +177,7 @@ function rerollRequest(overrides: Partial<RerollRequest> = {}): RerollRequest {
     seasonPlayerId: "sp-1",
     gameRollId: "roll-1",
     reason: "because",
+    technical: false,
     status: "approved",
     adminNote: null,
     requestedAt: new Date(0),
@@ -190,6 +194,7 @@ function completionRequest(overrides: Partial<CompletionRequest> = {}): Completi
     gameRollId: "roll-1",
     outcome: "passed",
     reason: null,
+    bypass: null,
     rating: null,
     status: "approved",
     adminNote: null,
@@ -220,6 +225,7 @@ beforeEach(() => {
   catalogRepo.getApprovedRerollForRoll.mockResolvedValue(null);
   catalogRepo.countRerollsForGame.mockResolvedValue(0);
   catalogRepo.endRollInFlight.mockResolvedValue(true);
+  catalogRepo.lockOpenRoll.mockResolvedValue(true);
   picker.next = { kind: "game", game: CELESTE, shape: { exclude: [], require: [], favor: [], choice: 0, firings: [] }, relaxed: false, favoured: false, dropped: [] };
   picker.started = { rollId: "roll-2", game: CELESTE, returned: false, choice: null };
   catalogRepo.createRerollRequest.mockResolvedValue(rerollRequest({ status: "pending" }));
@@ -317,7 +323,7 @@ describe("resolveGameRoll — guards", () => {
       await expect(
         resolveGameRoll({ rollId: "roll-1", outcome, reason: "the game was broken" }, { actor: ACTOR }),
       ).rejects.toMatchObject({ code: "gameReactionPending" });
-      expect(decisions.hasPendingDecision).toHaveBeenCalledWith("sp-1", "reaction_window");
+      expect(decisions.hasPendingDecision).toHaveBeenCalledWith("sp-1", "reaction_window", dbFake.db);
       expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
       expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
     },
@@ -452,10 +458,10 @@ describe("resolveGameRoll — rerolled", () => {
       { actor: ACTOR },
     );
 
-    expect(catalogRepo.createRerollRequest).toHaveBeenCalledWith("sp-1", "roll-1", "the game was broken");
+    expect(catalogRepo.createRerollRequest).toHaveBeenCalledWith("sp-1", "roll-1", "the game was broken", false, dbFake.db);
     expect(dbFake.inserts).toContainEqual(
       expect.objectContaining({
-        values: expect.objectContaining({ eventType: "reroll_requested" }),
+        values: expect.objectContaining({ eventType: "reroll_requested", payload: { gameId: "game-1", reason: "the game was broken" } }),
       }),
     );
     expect(notifications.notifyUser).toHaveBeenCalledWith(
@@ -468,6 +474,245 @@ describe("resolveGameRoll — rerolled", () => {
       expect.objectContaining({ rollId: "roll-1" }),
     );
     expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveGameRoll — technical replacements", () => {
+  const reason = "The store blocks my account in this country.";
+  const ask = () => resolveGameRoll({ rollId: "roll-1", outcome: "rerolled", technical: true, reason }, { actor: ACTOR });
+  const use = () => resolveGameRoll({ rollId: "roll-1", outcome: "rerolled" }, { actor: ACTOR });
+  const technical = { allowed: false, requireApproval: false, limitPerGame: 1, technicalReplacements: true };
+
+  beforeEach(() => {
+    seasons.getSeasonById.mockResolvedValue(season({ rerolls: technical }));
+    catalogRepo.countRerollsForGame.mockResolvedValue(1);
+    queueRollAndPlayer(gameRoll(), seasonPlayer({ rerollsUsed: 1 }));
+  });
+
+  it.each([false, true])("always asks a judge and withholds the reason with ordinary rerolls allowed=%s", async (allowed) => {
+    seasons.getSeasonById.mockResolvedValue(season({ rerolls: { ...technical, allowed } }));
+    await expect(ask()).resolves.toEqual({ fromPosition: 3, toPosition: 3, newBalancePoints: 10 });
+    expect(catalogRepo.createRerollRequest).toHaveBeenCalledWith("sp-1", "roll-1", reason, true, dbFake.db);
+    expect(catalogRepo.countRerollsForGame).not.toHaveBeenCalled();
+    expect(dbFake.inserts.map((i) => i.values)).toEqual([
+      expect.objectContaining({ eventType: "reroll_requested", payload: { gameId: "game-1", technical: true } }),
+    ]);
+    expect(notifications.notifyStaff).toHaveBeenCalledWith("reroll_requested", expect.objectContaining({
+      rollId: "roll-1", requestId: "rr-1", data: { technical: true, review: true },
+    }));
+    expect(notifications.notifyUser).toHaveBeenCalledWith("user-1", "reroll_requested", expect.objectContaining({
+      rollId: "roll-1", requestId: "rr-1", data: { technical: true },
+    }));
+    expect(JSON.stringify([notifications.notifyStaff.mock.calls, notifications.notifyUser.mock.calls])).not.toContain(reason);
+    expect(pick.pickNextGame).not.toHaveBeenCalled();
+    expect(dbFake.updates).toEqual([]);
+  });
+
+  it("uses only the approval on file, without spending a reroll or taking a turn", async () => {
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest({ technical: true }));
+    await expect(use()).resolves.toEqual({ fromPosition: 3, toPosition: 3, newBalancePoints: 10 });
+    expect(catalogRepo.countRerollsForGame).not.toHaveBeenCalled();
+    expect(catalogRepo.endRollInFlight).toHaveBeenCalledWith(dbFake.db, "roll-1", null);
+    expect(pick.startNextGame).toHaveBeenCalledTimes(1);
+    expect(dbFake.updates).toEqual([]);
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(dbFake.inserts.map((i) => i.values)).toEqual([
+      expect.objectContaining({ eventType: "game_rerolled", payload: {
+        oldGameId: "game-1", newGameId: "game-2", title: "Celeste", requestId: "rr-1", technical: true,
+      } }),
+    ]);
+  });
+
+  it("refuses a technical flag on a completion or an already approved ordinary reroll", async () => {
+    await expect(resolveGameRoll({
+      rollId: "roll-1", outcome: "dropped", technical: true, reason,
+    }, { actor: ACTOR })).rejects.toMatchObject({ code: "gameNotAllowed" });
+    queueRollAndPlayer(gameRoll(), seasonPlayer());
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest());
+    await expect(ask()).rejects.toMatchObject({ code: "gameNotAllowed" });
+    expect(pick.pickNextGame).not.toHaveBeenCalled();
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+  });
+
+  it("honours a disabled feature both when filing and when trying to use an earlier approval", async () => {
+    seasons.getSeasonById.mockResolvedValue(season({ rerolls: { ...technical, allowed: true, technicalReplacements: false } }));
+    await expect(ask()).rejects.toMatchObject({ code: "gameNotAllowed" });
+    queueRollAndPlayer(gameRoll(), seasonPlayer());
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest({ technical: true }));
+    await expect(use()).rejects.toMatchObject({ code: "gameNotAllowed" });
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+    expect(pick.pickNextGame).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: "none", reason: "all_played" },
+    { kind: "returned", game: { id: "game-1" } },
+    { kind: "choice", games: [CELESTE, { id: "game-1" }] },
+  ])("keeps the original roll and permission when the pick is unusable ($kind)", async (next) => {
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest({ technical: true }));
+    picker.next = next;
+    await expect(use()).rejects.toMatchObject({ code: "catalogAllPlayed" });
+    expect(catalogRepo.endRollInFlight).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it("does not submit twice if another tab filed the request while waiting for the lock", async () => {
+    catalogRepo.getPendingRerollForRoll.mockResolvedValueOnce(null).mockResolvedValue(rerollRequest({ status: "pending" }));
+    await expect(ask()).rejects.toMatchObject({ code: "gameRerollPending" });
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+    expect(notifications.notifyUser).not.toHaveBeenCalled();
+  });
+
+  it("does not replace a competing approval with a newly requested exception", async () => {
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValueOnce(null).mockResolvedValue(rerollRequest());
+    await expect(ask()).rejects.toMatchObject({ code: "gameNotAllowed" });
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+    expect(notifications.notifyStaff).not.toHaveBeenCalled();
+  });
+
+  it("cannot use an approval twice when another tab has already closed the roll", async () => {
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest({ technical: true }));
+    catalogRepo.lockOpenRoll.mockResolvedValue(false);
+    await expect(use()).rejects.toMatchObject({ code: "gameRollAlreadyResolved" });
+    expect(pick.startNextGame).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+});
+
+describe("resolveGameRoll — route choice", () => {
+  function prepare(completionRequireApproval: boolean) {
+    queueRollAndPlayer(gameRoll(), seasonPlayer({ balancePoints: 0 }));
+    seasons.getSeasonById.mockResolvedValue(season({
+      board: { ...DEFAULT_SEASON_CONFIG.board, bypasses: true },
+      moderation: { completionRequireApproval },
+    }));
+    seasons.getMainBoard.mockResolvedValue({ id: "board-1" });
+    seasons.getBoardCells.mockResolvedValue([{ position: 4, cellType: "bonus" }, { position: 5, cellType: "penalty" }]);
+  }
+
+  it("keeps the offered route private until the judge confirms the move", async () => {
+    prepare(true);
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", bypass: "4:5" }, { actor: ACTOR });
+    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith(
+      dbFake.db, "sp-1", "roll-1", "passed", null, null, undefined, "4:5",
+    );
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(JSON.stringify(dbFake.inserts.map(({ values }) => values))).not.toContain("4:5");
+  });
+
+  it("passes the verified pair to the immediate turn", async () => {
+    prepare(false);
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", bypass: "4:5" }, { actor: ACTOR });
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({ bypass: "4:5" }));
+  });
+
+  it.each([
+    { bypass: "5:4", outcome: "passed" },
+    { bypass: "4:5", outcome: "passed", stopAt: 4 },
+    { bypass: "4:5", outcome: "dropped" },
+  ] as const)("rejects an invalid plan before queueing it %j", async (plan) => {
+    prepare(true);
+    await expect(resolveGameRoll({ rollId: "roll-1", ...plan }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameBypassInvalid" });
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveGameRoll — tactical stops", () => {
+  function prepare(completionRequireApproval: boolean) {
+    queueRollAndPlayer(gameRoll(), seasonPlayer());
+    seasons.getSeasonById.mockResolvedValue(season({
+      iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, tacticalStops: true },
+      moderation: { completionRequireApproval },
+    }));
+  }
+
+  it("queues the chosen cell with its source challenge without moving or publishing the plan", async () => {
+    prepare(true);
+    dbFake.selectResults.push([{ playerEventId: "grant-1" }, { playerEventId: "grant-2" }], []);
+
+    const result = await resolveGameRoll(
+      { rollId: "roll-1", outcome: "passed", stopAt: 5, comment: " Great ", rating: 9 },
+      { actor: ACTOR },
+    );
+
+    expect(result).toEqual({ fromPosition: 3, toPosition: 3, newBalancePoints: 10 });
+    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith(
+      dbFake.db, "sp-1", "roll-1", "passed", "Great", 9, { playerEventId: "grant-1", target: 5 }, undefined,
+    );
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(dbFake.inserts.map(({ values }) => values)).toEqual([{
+      seasonId: "season-1", seasonPlayerId: "sp-1", eventType: "completion_requested",
+      payload: { gameId: "game-1", outcome: "passed", reason: "Great", rating: 9 },
+    }]);
+  });
+
+  it("refuses a stop without a credit before queuing the completion", async () => {
+    prepare(true);
+    dbFake.selectResults.push([]);
+    await expect(resolveGameRoll(
+      { rollId: "roll-1", outcome: "passed", stopAt: 5 }, { actor: ACTOR },
+    )).rejects.toMatchObject({ code: "gameStopUnavailable" });
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it("passes the plan to the same turn immediately when moderation is off", async () => {
+    prepare(false);
+    dbFake.selectResults.push([{ playerEventId: "grant-1" }]);
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", stopAt: 5 }, { actor: ACTOR });
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({
+      stop: { playerEventId: "grant-1", target: 5 },
+    }));
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("concurrent reports on one open roll", () => {
+  beforeEach(() => {
+    queueRollAndPlayer(gameRoll(), seasonPlayer());
+    seasons.getSeasonById.mockResolvedValue(season({
+      rerolls: { ...DEFAULT_SEASON_CONFIG.rerolls, technicalReplacements: true },
+      moderation: { completionRequireApproval: true },
+    }));
+  });
+
+  it.each(["passed", "dropped"] as const)("does not queue a %s report if a replacement won the lock", async (outcome) => {
+    catalogRepo.getPendingRerollForRoll.mockResolvedValueOnce(null).mockResolvedValue(rerollRequest({ status: "pending", technical: true }));
+    await expect(resolveGameRoll({ rollId: "roll-1", outcome, reason: "Done here" }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameRerollPending" });
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+    expect(notifications.notifyStaff).not.toHaveBeenCalled();
+  });
+
+  it("does not queue a technical replacement behind a new completion", async () => {
+    catalogRepo.getPendingCompletionForRoll.mockResolvedValueOnce(null).mockResolvedValue(completionRequest({ status: "pending" }));
+    await expect(resolveGameRoll({ rollId: "roll-1", outcome: "rerolled", reason: "Blocked", technical: true }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameCompletionPending" });
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it("does not queue a technical replacement once the report opens a reaction window", async () => {
+    decisions.hasPendingDecision.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(resolveGameRoll({ rollId: "roll-1", outcome: "rerolled", reason: "Blocked", technical: true }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameReactionPending" });
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it.each(["passed", "dropped"] as const)("keeps %s available after an unused technical approval", async (outcome) => {
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest({ technical: true }));
+    await resolveGameRoll({ rollId: "roll-1", outcome, reason: "Done here" }, { actor: ACTOR });
+    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledOnce();
+    expect(catalogRepo.endRollInFlight).not.toHaveBeenCalled();
+    expect(pick.pickNextGame).not.toHaveBeenCalled();
   });
 });
 
@@ -502,7 +747,7 @@ describe("resolveGameRoll — completion moderation", () => {
       { actor: ACTOR },
     );
 
-    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith("sp-1", "roll-1", "passed", "great", 8);
+    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith(dbFake.db, "sp-1", "roll-1", "passed", "great", 8, undefined, undefined);
     expect(dbFake.inserts).toContainEqual(
       expect.objectContaining({
         values: expect.objectContaining({
@@ -529,7 +774,7 @@ describe("resolveGameRoll — completion moderation", () => {
       { actor: ACTOR },
     );
 
-    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith("sp-1", "roll-1", "dropped", "could not finish", null);
+    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith(dbFake.db, "sp-1", "roll-1", "dropped", "could not finish", null, undefined, undefined);
   });
 });
 

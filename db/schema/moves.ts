@@ -4,6 +4,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -33,6 +34,22 @@ export const moves = pgTable(
   // Filtered by participant on the dashboard, the profile and by the IEE
   // move-count gates — the table grows with every resolved roll.
   (t) => [index("moves_season_player_idx").on(t.seasonPlayerId)],
+);
+
+/** A confirmed crossing survives a retreat. A resolved row with no selection was skipped. */
+export const playerMilestones = pgTable(
+  "player_milestones",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    seasonPlayerId: uuid("season_player_id").notNull()
+      .references(() => seasonPlayers.id, { onDelete: "cascade" }),
+    moveId: uuid("move_id").notNull().references(() => moves.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    reachedAt: timestamp("reached_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    selectedKey: text("selected_key"),
+  },
+  (t) => [unique("player_milestones_player_position_uq").on(t.seasonPlayerId, t.position)],
 );
 
 export const ledgerEntries = pgTable("ledger_entries", {

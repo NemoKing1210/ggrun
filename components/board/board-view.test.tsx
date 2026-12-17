@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BoardCell } from "@/db/schema";
@@ -7,12 +7,15 @@ import { NO_ART, type BoardObjectView } from "@/lib/engine";
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
+import type { LighthouseProgress } from "@/lib/modules/season/service/lighthouse";
 
 import { BoardView, CellTypeIcon, type BoardPlayer, type BoardRoll, type BoardStats } from "./board-view";
 import type { CellGuideSettings } from "./cell-guide";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
+const inspect = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/modules/iee/actions/peer-inventory", () => ({ getPeerInventoryAction: inspect }));
 
 const t = getDictionary("en");
 
@@ -73,6 +76,9 @@ const renderBoard = (
     seasonStartedAt?: string | null;
     objects?: BoardObjectView[];
     initialPosition?: number;
+    focusPlayerId?: string;
+    milestones?: { positions: number[]; reached: number[] };
+    lighthouse?: LighthouseProgress;
     cellSettings?: CellGuideSettings;
   } = {},
 ) =>
@@ -83,6 +89,9 @@ const renderBoard = (
         theme="expedition"
         loop={false}
         initialPosition={over.initialPosition}
+        focusPlayerId={over.focusPlayerId}
+        milestones={over.milestones}
+        lighthouse={over.lighthouse}
         cellSettings={over.cellSettings}
         cells={over.cells ?? cells}
         players={over.players ?? []}
@@ -160,6 +169,34 @@ describe("BoardView stats", () => {
 });
 
 describe("BoardView roster", () => {
+  it.each(["token", "cell", "roster"])("opens just the eligible rival’s bag from the %s", async (source) => {
+    inspect.mockReset().mockResolvedValue({ items: [], statuses: [], itemsHidden: false });
+    window.localStorage.clear();
+    renderBoard({
+      players: [
+        player({ seasonPlayerId: "rival", username: "ada", displayName: "Ada", position: 1, canInspectInventory: true }),
+        player({ seasonPlayerId: "self", username: "bob", displayName: "Bob", position: 1, canInspectInventory: false }),
+      ],
+    });
+    if (source !== "roster") {
+      fireEvent.click(screen.getByRole("button", { name: source === "token" ? "Players on cell 1" : /^Cell 1 ·/ }));
+    }
+    const surface = source === "roster"
+      ? screen.getByRole("region", { name: t.board.roster.title })
+      : screen.getByRole("dialog");
+    const name = format(t.iee.panel.peer.title, { name: "Ada" });
+    const bag = within(surface).getByRole("button", { name });
+    expect(within(surface).queryByRole("button", { name: format(t.iee.panel.peer.title, { name: "Bob" }) })).toBeNull();
+    expect(inspect).not.toHaveBeenCalled();
+    bag.focus();
+    fireEvent.click(bag);
+    await screen.findByRole("dialog", { name });
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("rival");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(bag));
+    expect(surface.isConnected).toBe(true);
+  });
+
   it("renders each player with status, cell and their current game", () => {
     renderBoard({
       players: [
@@ -191,8 +228,46 @@ describe("BoardView roster", () => {
 });
 
 describe("BoardView board", () => {
+  it("only shows group progress to spectators and keeps the full contribution count after lighting", () => {
+    const m = t.board.lighthouse;
+    renderBoard({ lighthouse: { contributors: 7, target: 6, contributed: false, lit: true } });
+    expect(screen.getByText(m.lit)).toBeTruthy();
+    expect(screen.getByText(m.rule)).toBeTruthy();
+    expect(screen.queryByText(m.join)).toBeNull();
+    expect(screen.queryByText(m.contributed)).toBeNull();
+    expect(screen.getByText(format(m.count, { count: 7, target: 6 }))).toBeTruthy();
+    const bar = screen.getByRole("progressbar", { name: m.heading });
+    expect(bar.getAttribute("aria-valuemax")).toBe("6");
+    expect(bar.getAttribute("aria-valuenow")).toBe("6");
+    expect(bar.getAttribute("aria-valuetext")).toBe(format(m.progress, { count: 7, target: 6 }));
+  });
+
+  it("shows a participant how to add their own light before the first approval", () => {
+    const m = t.board.lighthouse;
+    renderBoard({
+      focusPlayerId: "ada", players: [player({ username: "ada", position: 0 })],
+      lighthouse: { contributors: 0, target: 1, contributed: false, lit: false },
+    });
+    expect(screen.getByText(m.join)).toBeTruthy();
+    expect(screen.queryByText(m.contributed)).toBeNull();
+    expect(screen.getByRole("progressbar", { name: m.heading }).getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.queryByText(m.lit)).toBeNull();
+  });
+
+  it("shows the viewer’s next checkpoint on the public map", () => {
+    window.localStorage.clear();
+    renderBoard({
+      focusPlayerId: "ada", players: [player({ username: "ada", position: 0 })],
+      milestones: { positions: [1], reached: [] },
+    });
+    const m = t.board.milestones;
+    expect(screen.getByText(format(m.next, { n: 1, distance: 1 }))).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Cell 1 ·/ }).title).toContain(format(m.point, { n: 1 }));
+  });
+
   it("keeps the existing grid preference and renders every cell", () => {
     renderBoard();
+    expect(screen.queryByRole("region", { name: t.board.lighthouse.heading })).toBeNull();
     expect(screen.getByText("Alpha")).toBeTruthy();
     expect(screen.getByText("Beta")).toBeTruthy();
     expect(screen.getByText("Gamma")).toBeTruthy();

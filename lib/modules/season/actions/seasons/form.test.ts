@@ -41,6 +41,21 @@ function configOf(fd: FormData): Config {
 }
 
 describe("parseSeasonSettingsForm", () => {
+  it("keeps technical replacements separate from ordinary rerolls and preserves bypasses with the map", () => {
+    const cfg = configOf(structured({
+      rerolls_allowed: "false",
+      rerolls_requireApproval: "false",
+      rerolls_technicalReplacements: "true",
+      board_bypasses: "true",
+      board_visualTheme: "fantasy",
+    }));
+    expect(cfg.rerolls).toMatchObject({ allowed: false, requireApproval: false, technicalReplacements: true });
+    expect(cfg.board).toMatchObject({ visualTheme: "fantasy", bypasses: true });
+    const disabled = configOf(structured({ board_bypasses: "false", rerolls_technicalReplacements: "false" }));
+    expect(disabled.board).not.toHaveProperty("bypasses");
+    expect(disabled.rerolls).not.toHaveProperty("technicalReplacements");
+  });
+
   it("keeps submitted visual tuning independent from the game's board fields", () => {
     const route = { template: "waterways", stopsPerSector: 3, biomes: [{ slot: 3, weight: 2 }] };
     expect(configOf(structured({ board_route: JSON.stringify(route) })).board).toMatchObject({ route, size: 40 });

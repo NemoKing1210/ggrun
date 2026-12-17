@@ -5,13 +5,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
 import { format } from "@/lib/i18n/format";
-import { approveEventAction, rejectEventAction } from "@/lib/modules/iee/actions";
+import { approveEventAction, rejectEventAction, requestEventRevisionAction } from "@/lib/modules/iee/actions";
 
 import { EventModerationList, type EventSubmission } from "./EventModerationList";
 
 vi.mock("@/lib/modules/iee/actions", () => ({
   approveEventAction: vi.fn(),
   rejectEventAction: vi.fn(),
+  requestEventRevisionAction: vi.fn(),
 }));
 
 const t = getDictionary("en");
@@ -19,6 +20,8 @@ const m = t.iee.events.moderation;
 
 const approve = vi.mocked(approveEventAction);
 const reject = vi.mocked(rejectEventAction);
+const revise = vi.mocked(requestEventRevisionAction);
+const submittedAt = "2026-03-15T12:15:00.123Z";
 
 function submission(over: Partial<EventSubmission> = {}): EventSubmission {
   return {
@@ -26,9 +29,12 @@ function submission(over: Partial<EventSubmission> = {}): EventSubmission {
     title: "Screenshot of the day",
     descriptionMd: "Post a screenshot of your best run.",
     proof: "https://example.test/proof.png",
+    adminNote: null,
     requiresProof: true,
     submittedAt: null,
     username: "neo",
+    earnsStop: false,
+    canRevise: true,
     reward: { points: 5 },
     ...over,
   };
@@ -39,23 +45,27 @@ function renderList(
   itemNames: Record<string, string> = {},
   effectNames: Record<string, string> = {},
 ) {
-  return render(
+  const queue = (rows: EventSubmission[]) => (
     <I18nProvider locale="en" t={t}>
       <EventModerationList
-        submissions={submissions}
+        submissions={rows}
         itemNames={itemNames}
         effectNames={effectNames}
       />
-    </I18nProvider>,
+    </I18nProvider>
   );
+  const view = render(queue(submissions));
+  return { ...view, updateQueue: (rows: EventSubmission[]) => view.rerender(queue(rows)) };
 }
 
 describe("EventModerationList", () => {
   beforeEach(() => {
     approve.mockReset();
     reject.mockReset();
+    revise.mockReset();
     approve.mockResolvedValue({});
     reject.mockResolvedValue({});
+    revise.mockResolvedValue({});
   });
 
   afterEach(cleanup);
@@ -64,6 +74,13 @@ describe("EventModerationList", () => {
     renderList([]);
     const empty = screen.getByText(m.empty);
     expect(empty.textContent).toBe(m.empty);
+  });
+
+  it("only offers final verdicts for closed seasons and shows the full reward", () => {
+    renderList([submission({ canRevise: false, earnsStop: true, reward: {} })]);
+    expect(screen.queryByRole("button", { name: m.requestRevision })).toBeNull();
+    expect(screen.getByRole("button", { name: m.approve })).toBeTruthy();
+    expect(screen.getByText(`${m.willGrant} ${t.iee.events.rewardStop}`)).toBeTruthy();
   });
 
   it("renders title, username, proof fallback, joined reward and the no-reward label", () => {
@@ -104,37 +121,21 @@ describe("EventModerationList", () => {
     expect(screen.getByText(`${m.willGrant} ${t.iee.events.noReward}`)).toBeTruthy();
   });
 
-  it("wires each row's approve/reject forms to the row id and names the note input", () => {
-    const { container } = renderList([submission({ id: "row-9" })]);
-
-    const approveForm = container.querySelector("form#approve-row-9") as HTMLFormElement;
-    expect(approveForm).toBeTruthy();
-    const approveId = approveForm.querySelector<HTMLInputElement>('input[name="playerEventId"]');
-    expect(approveId?.value).toBe("row-9");
-
-    const approveButton = screen.getByRole("button", { name: m.approve });
-    expect(approveButton.closest("form")).toBe(approveForm);
-
-    const rejectForm = screen.getByRole("button", { name: m.reject }).closest(
-      "form",
-    ) as HTMLFormElement;
-    expect(rejectForm).toBeTruthy();
-    expect(rejectForm.querySelector<HTMLInputElement>('input[name="playerEventId"]')?.value).toBe(
-      "row-9",
-    );
-
-    // The note input lives outside the form but is associated through `form=`.
-    const note = container.querySelector<HTMLInputElement>('input[name="adminNote"]');
-    expect(note?.getAttribute("form")).toBe("approve-row-9");
+  it("shares the note and the exact submission version across the three verdicts for this row only", () => {
+    renderList([submission({ id: "row-9", submittedAt }), submission()]);
+    fireEvent.change(screen.getAllByRole("textbox", { name: m.noteLabel })[0], { target: { value: "First note" } });
+    for (const name of [m.approve, m.requestRevision, m.reject]) {
+      const forms = screen.getAllByRole("button", { name }).map((btn) => new FormData(btn.closest("form")!));
+      expect(Object.fromEntries(forms[0])).toEqual({ playerEventId: "row-9", submittedAt, adminNote: "First note" });
+      expect(Object.fromEntries(forms[1])).toEqual({ playerEventId: "row-1", submittedAt: "", adminNote: "" });
+    }
   });
 
   it("shows the approve error returned by the action and sends the row id", async () => {
     approve.mockResolvedValue({ error: "Already judged by another admin." });
     const { container } = renderList([submission({ id: "row-9" })]);
 
-    const note = container.querySelector<HTMLInputElement>('input[name="adminNote"]');
-    expect(note).toBeTruthy();
-    fireEvent.change(note as HTMLInputElement, { target: { value: "Looks good." } });
+    fireEvent.change(screen.getByRole("textbox", { name: m.noteLabel }), { target: { value: "Looks good." } });
 
     fireEvent.submit(container.querySelector("form#approve-row-9") as HTMLFormElement);
 
@@ -146,27 +147,76 @@ describe("EventModerationList", () => {
     const formData = approve.mock.calls[0][1];
     expect(formData).toBeInstanceOf(FormData);
     expect(formData.get("playerEventId")).toBe("row-9");
+    expect(formData.get("submittedAt")).toBe("");
     expect(formData.get("adminNote")).toBe("Looks good.");
     // the other verdict action was not touched
     expect(reject).not.toHaveBeenCalled();
   });
 
-  it("shows the reject error returned by the reject action", async () => {
+  it("confirms a final rejection, sends the explanation and shows the returned error", async () => {
     reject.mockResolvedValue({ error: "Proof is not verifiable." });
-    renderList([submission({ id: "row-3" })]);
+    renderList([submission({ id: "row-3", submittedAt })]);
 
-    const rejectForm = screen.getByRole("button", { name: m.reject }).closest(
-      "form",
-    ) as HTMLFormElement;
-    expect(rejectForm).toBeTruthy();
-    fireEvent.submit(rejectForm);
+    fireEvent.change(screen.getByRole("textbox", { name: m.noteLabel }), { target: { value: "Wrong game." } });
+    fireEvent.click(screen.getByRole("button", { name: m.reject }));
+    expect(await screen.findByText(format(m.rejectConfirm, { player: "neo" }))).toBeTruthy();
+    expect(reject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t.core.common.confirm }));
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toBe("Proof is not verifiable."),
     );
 
     expect(reject).toHaveBeenCalledTimes(1);
-    expect(reject.mock.calls[0][1].get("playerEventId")).toBe("row-3");
+    expect(Object.fromEntries(reject.mock.calls[0][1])).toEqual({
+      playerEventId: "row-3", submittedAt, adminNote: "Wrong game.",
+    });
     expect(approve).not.toHaveBeenCalled();
+    expect(revise).not.toHaveBeenCalled();
+  });
+
+  it("shows the previous request separately and requires 5 to 1000 characters for a new one", () => {
+    renderList([submission({ adminNote: "Include the timer." })]);
+    expect(screen.getByText(m.previousRequest)).toBeTruthy();
+    expect(screen.getByText("Include the timer.")).toBeTruthy();
+    const note = screen.getByRole("textbox", { name: m.noteLabel }) as HTMLTextAreaElement;
+    const button = screen.getByRole("button", { name: m.requestRevision }) as HTMLButtonElement;
+    expect(note.value).toBe("");
+    expect(note.maxLength).toBe(1000);
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-describedby")).toBe(screen.getByText(m.revisionHint).id);
+    fireEvent.change(note, { target: { value: "  time   " } });
+    expect(button.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: m.approve }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(note, { target: { value: "Timer" } });
+    expect(button.disabled).toBe(false);
+    fireEvent.change(note, { target: { value: "x".repeat(1000) } });
+    expect(button.disabled).toBe(false);
+    fireEvent.change(note, { target: { value: "x".repeat(1001) } });
+    expect(button.disabled).toBe(true);
+  });
+
+  it("requests a revision without rejecting and preserves the note if the report changed", async () => {
+    revise.mockResolvedValue({ error: "This submission has changed." });
+    renderList([submission({ submittedAt })]);
+    const note = screen.getByRole("textbox", { name: m.noteLabel }) as HTMLTextAreaElement;
+    const adminNote = "Please include your name.\nKeep the counter visible.";
+    fireEvent.change(note, { target: { value: adminNote } });
+    fireEvent.click(screen.getByRole("button", { name: m.requestRevision }));
+    expect((await screen.findByRole("alert")).textContent).toBe("This submission has changed.");
+    expect(note.value).toBe(adminNote);
+    expect(revise).toHaveBeenCalledTimes(1);
+    expect(Object.fromEntries(revise.mock.calls[0][1])).toEqual({ playerEventId: "row-1", submittedAt, adminNote });
+    expect(approve).not.toHaveBeenCalled();
+    expect(reject).not.toHaveBeenCalled();
+  });
+
+  it("discards an unsent draft when a new report replaces the one under review", () => {
+    const { updateQueue } = renderList([submission({ submittedAt })]);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Please include your name." } });
+    updateQueue([submission({ submittedAt: "2026-03-15T12:15:00.124Z", proof: "Replacement" })]);
+    expect(screen.getByText("Replacement")).toBeTruthy();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByRole("button", { name: m.requestRevision }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

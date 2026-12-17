@@ -17,13 +17,17 @@ import { seasonRoom, type BoardEventBroadcast } from "@/lib/realtime/protocol";
 export type BoardEventMatch = (payload: BoardEventBroadcast) => boolean;
 
 /**
- * Match only one participant's events plus season-wide ones (`seasonPlayerId:
- * null` — season started/reset, admin adjustments). Used by HQ/profile pages
- * so another player's roll doesn't flash your screen, while a season reset
- * still does.
+ * Refresh a participant's HQ and profile for season-wide events and events
+ * involving them. An item use names its actor and may be the only public
+ * event for a new effect on the target. A transfer names the recipient,
+ * but the previous holder also needs a fresh inventory.
  */
-export function matchSeasonPlayer(seasonPlayerId: string): BoardEventMatch {
-  return (p) => p.seasonPlayerId === null || p.seasonPlayerId === seasonPlayerId;
+export function matchSeasonPlayer(seasonPlayerId: string, includeApprovals = false, includePasses = false): BoardEventMatch {
+  return (p) => p.seasonPlayerId === null || p.seasonPlayerId === seasonPlayerId
+    || (includeApprovals && p.eventType === "event_approved")
+    || (includePasses && p.eventType === "game_passed")
+    || (p.eventType === "item_used" && p.payload.targetSeasonPlayerId === seasonPlayerId)
+    || (p.eventType === "item_moved" && p.payload.fromSeasonPlayerId === seasonPlayerId);
 }
 
 /**
@@ -140,6 +144,8 @@ export function SeasonLiveRefresh({
   debounceMs,
   match,
   matchPlayerId,
+  includeApprovals,
+  includePasses,
   labels,
 }: {
   seasonId: string | null;
@@ -151,9 +157,11 @@ export function SeasonLiveRefresh({
    * cross the server→client boundary as props.
    */
   matchPlayerId?: string;
+  includeApprovals?: boolean;
+  includePasses?: boolean;
   labels: Pick<SeasonLiveLabels, "updated">;
 }) {
-  const playerMatch = matchPlayerId ? matchSeasonPlayer(matchPlayerId) : undefined;
+  const playerMatch = matchPlayerId ? matchSeasonPlayer(matchPlayerId, includeApprovals, includePasses) : undefined;
   const { pending, liveCount } = useSeasonLive(seasonId, {
     debounceMs,
     match: match ?? playerMatch,

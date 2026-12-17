@@ -1,13 +1,24 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/infrastructure/db";
+import { logAdminAction } from "@/lib/infrastructure/events";
 import { eventLog, gameRolls, gamesCatalog, rerollRequests, seasonPlayers } from "@/db/schema";
 import { getSeasonById } from "@/lib/modules/season/repository/seasons";
-import { countRerollsForGame, getRerollRequestById } from "@/lib/modules/catalog/repository";
+import { countRerollsForGame, getRerollRequestById, lockOpenRoll } from "@/lib/modules/catalog/repository";
 import { canReroll } from "@/lib/engine";
 import { GameLoopError } from "../service/errors";
 import { parseSeasonConfig, requireStaffActor } from "../service/helpers";
 import { notifyUser } from "@/lib/modules/notifications/service";
 import { log } from "@/lib/infrastructure/logger";
+
+type VerdictOptions = { ordinaryOnly?: boolean };
+
+async function pendingRequest(requestId: string, opts?: VerdictOptions) {
+  const req = await getRerollRequestById(requestId);
+  if (!req || req.status !== "pending") throw new GameLoopError("gameRerollRequestNotFound");
+  // Technical replacements need an individual decision even if a bulk form supplies their ids.
+  if (opts?.ordinaryOnly && req.technical) throw new GameLoopError("gameNotAllowed");
+  return req;
+}
 
 /**
  * Grants the player a reroll of the roll the request names. It does not draw
@@ -16,14 +27,13 @@ import { log } from "@/lib/infrastructure/logger";
  * click — the player never saw it happen, and the draw used the pool as it was
  * at approval time rather than when they chose to reroll.
  */
-export async function approveRerollRequest(requestId: string): Promise<void> {
+export async function approveRerollRequest(requestId: string, opts?: VerdictOptions): Promise<void> {
   const actor = await requireStaffActor();
-  const req = await getRerollRequestById(requestId);
-  if (!req || req.status !== "pending") throw new GameLoopError("gameRerollRequestNotFound");
+  const req = await pendingRequest(requestId, opts);
 
   const rollRows = await db.select().from(gameRolls).where(eq(gameRolls.id, req.gameRollId)).limit(1);
   const roll = rollRows[0];
-  if (!roll) throw new GameLoopError("gameRollNotFound");
+  if (!roll || roll.seasonPlayerId !== req.seasonPlayerId) throw new GameLoopError("gameRollNotFound");
   // Permission for a roll that is no longer open would be permission for nothing.
   if (roll.status !== "rolled" && roll.status !== "in_progress") throw new GameLoopError("gameRollAlreadyResolved");
 
@@ -41,26 +51,36 @@ export async function approveRerollRequest(requestId: string): Promise<void> {
   // The limits are checked here so a judge cannot approve what the player could
   // never use, and again when the player uses it.
   const config = parseSeasonConfig(season.config);
-  if (!config.rerolls.allowed || !canReroll(sp.rerollsUsed, config)) {
-    throw new GameLoopError("gameRerollLimit");
-  }
-  const rerollsThisGame = await countRerollsForGame(sp.id, roll.gameId);
-  if (rerollsThisGame >= config.rerolls.limitPerGame) {
-    throw new GameLoopError("gameRerollLimitForGame");
+  if (req.technical) {
+    if (!config.rerolls.technicalReplacements) throw new GameLoopError("gameNotAllowed");
+  } else {
+    if (!config.rerolls.allowed || !canReroll(sp.rerollsUsed, config)) throw new GameLoopError("gameRerollLimit");
+    if (await countRerollsForGame(sp.id, roll.gameId) >= config.rerolls.limitPerGame) {
+      throw new GameLoopError("gameRerollLimitForGame");
+    }
   }
 
+  const afterCommit: Array<() => Promise<void>> = [];
   await db.transaction(async (tx) => {
-    await tx
+    if (!(await lockOpenRoll(tx, sp.id, roll.id))) throw new GameLoopError("gameRollAlreadyResolved");
+    const [claimed] = await tx
       .update(rerollRequests)
       .set({ status: "approved", resolvedAt: new Date(), resolvedBy: actor.id })
-      .where(and(eq(rerollRequests.id, req.id), eq(rerollRequests.status, "pending")));
+      .where(and(eq(rerollRequests.id, req.id), eq(rerollRequests.status, "pending")))
+      .returning({ id: rerollRequests.id });
+    if (!claimed) throw new GameLoopError("gameRerollRequestNotFound");
     await tx.insert(eventLog).values({
       seasonId: sp.seasonId,
       seasonPlayerId: sp.id,
       eventType: "reroll_approved",
-      payload: { gameId: roll.gameId, requestId: req.id },
+      payload: { gameId: roll.gameId, requestId: req.id, ...(req.technical ? { technical: true } : {}) },
     });
+    await logAdminAction({
+      actorId: actor.id, actionType: "reroll_approved", targetType: "reroll_request", targetId: req.id,
+      payload: { gameRollId: req.gameRollId, seasonPlayerId: sp.id, technical: req.technical },
+    }, { tx, afterCommit });
   });
+  for (const announce of afterCommit) await announce();
   // Approval is a permission, not a game: the new game is drawn when the
   // player presses Reroll (see `resolveGameRoll`), so this notice carries the
   // request, not a title or a cover.
@@ -71,35 +91,45 @@ export async function approveRerollRequest(requestId: string): Promise<void> {
     seasonPlayerId: sp.id,
     rollId: roll.id,
     requestId: req.id,
+    ...(req.technical && { data: { technical: true } }),
   }).catch((error) => log.error("notifications.reroll_approved.failed", { requestId, err: error instanceof Error ? error : undefined }));
 }
 
-export async function rejectRerollRequest(requestId: string, adminNote: string): Promise<void> {
+export async function rejectRerollRequest(requestId: string, adminNote: string, opts?: VerdictOptions): Promise<void> {
   const actor = await requireStaffActor();
   const reason = adminNote?.trim() ?? "";
   if (reason.length < 5) throw new GameLoopError("formReasonRequired");
-  const req = await getRerollRequestById(requestId);
-  if (!req || req.status !== "pending") throw new GameLoopError("gameRerollRequestNotFound");
+  const req = await pendingRequest(requestId, opts);
 
   const spRows = await db.select().from(seasonPlayers).where(eq(seasonPlayers.id, req.seasonPlayerId)).limit(1);
   const sp = spRows[0];
   if (!sp) throw new GameLoopError("gameParticipantNotFound");
 
-  await db
-    .update(rerollRequests)
-    .set({ status: "rejected", adminNote: reason, resolvedAt: new Date(), resolvedBy: actor.id })
-    .where(eq(rerollRequests.id, req.id));
   const rollRow = (await db.select().from(gameRolls).where(eq(gameRolls.id, req.gameRollId)).limit(1))[0];
-  await db.insert(eventLog).values({
-    seasonId: sp.seasonId,
-    seasonPlayerId: sp.id,
-    eventType: "reroll_rejected",
-    payload: {
-      gameId: rollRow?.gameId ?? null,
-      reason,
-      requestId: req.id,
-    },
+  const afterCommit: Array<() => Promise<void>> = [];
+  await db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(rerollRequests)
+      .set({ status: "rejected", adminNote: reason, resolvedAt: new Date(), resolvedBy: actor.id })
+      .where(and(eq(rerollRequests.id, req.id), eq(rerollRequests.status, "pending")))
+      .returning({ id: rerollRequests.id });
+    if (!claimed) throw new GameLoopError("gameRerollRequestNotFound");
+    await tx.insert(eventLog).values({
+      seasonId: sp.seasonId,
+      seasonPlayerId: sp.id,
+      eventType: "reroll_rejected",
+      payload: {
+        gameId: rollRow?.gameId ?? null,
+        ...(req.technical ? { technical: true } : { reason }),
+        requestId: req.id,
+      },
+    });
+    await logAdminAction({
+      actorId: actor.id, actionType: "reroll_rejected", targetType: "reroll_request", targetId: req.id,
+      payload: { gameRollId: req.gameRollId, seasonPlayerId: sp.id, technical: req.technical },
+    }, { tx, afterCommit });
   });
+  for (const announce of afterCommit) await announce();
   const season = await getSeasonById(sp.seasonId);
   const catalogRow = rollRow?.gameId
     ? (await db.select().from(gamesCatalog).where(eq(gamesCatalog.id, rollRow.gameId)).limit(1))[0]
@@ -115,8 +145,7 @@ export async function rejectRerollRequest(requestId: string, adminNote: string):
     rollId: req.gameRollId,
     requestId: req.id,
     adminNote: reason,
+    ...(req.technical && { data: { technical: true } }),
   }).catch((error) => log.error("notifications.reroll_rejected.failed", { requestId, err: error instanceof Error ? error : undefined }));
 }
-
-// --- Admin moderation of completion requests (passed/dropped) ----------------
 

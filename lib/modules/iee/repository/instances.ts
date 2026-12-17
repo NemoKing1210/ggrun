@@ -66,6 +66,17 @@ export async function listRollConditions(rollIds: readonly string[], tx: Db = db
   return out;
 }
 
+/** Only membership and account state are needed to authorize an inventory lookup. */
+export async function getInventoryPeer(targetSeasonPlayerId: string) {
+  const [peer] = await db
+    .select({ seasonId: seasonPlayers.seasonId, playerId: seasonPlayers.playerId, status: seasonPlayers.status, isBlocked: users.isBlocked })
+    .from(seasonPlayers)
+    .innerJoin(users, eq(users.id, seasonPlayers.playerId))
+    .where(eq(seasonPlayers.id, targetSeasonPlayerId))
+    .limit(1);
+  return peer ?? null;
+}
+
 /** Everything a participant holds and suffers right now, newest first. */
 export async function listActiveInstances(seasonPlayerId: string, tx: Db = db): Promise<IeeInstanceRow[]> {
   return tx

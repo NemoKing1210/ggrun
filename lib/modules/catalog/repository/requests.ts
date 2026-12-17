@@ -8,18 +8,25 @@ import {
   rerollRequests,
   seasonPlayers,
   seasons,
+  tacticalStops,
   users,
   type CompletionRequest,
   type RerollRequest,
 } from "@/db/schema";
 
-export async function createRerollRequest(seasonPlayerId: string, gameRollId: string, reason: string): Promise<RerollRequest> {
-  const [created] = await db.insert(rerollRequests).values({ seasonPlayerId, gameRollId, reason, status: "pending" }).returning();
+export async function createRerollRequest(
+  seasonPlayerId: string,
+  gameRollId: string,
+  reason: string,
+  technical: boolean,
+  tx: Pick<typeof db, "insert">,
+): Promise<RerollRequest> {
+  const [created] = await tx.insert(rerollRequests).values({ seasonPlayerId, gameRollId, reason, technical, status: "pending" }).returning();
   return created!;
 }
 
-export async function getPendingRerollForRoll(gameRollId: string): Promise<RerollRequest | null> {
-  const rows = await db
+export async function getPendingRerollForRoll(gameRollId: string, tx: Pick<typeof db, "select"> = db): Promise<RerollRequest | null> {
+  const rows = await tx
     .select()
     .from(rerollRequests)
     .where(and(eq(rerollRequests.gameRollId, gameRollId), eq(rerollRequests.status, "pending")))
@@ -33,8 +40,8 @@ export async function getPendingRerollForRoll(gameRollId: string): Promise<Rerol
  * season's pool as it is at that moment. The approval is spent by the reroll
  * itself — once the roll it names is no longer open, nothing matches it.
  */
-export async function getApprovedRerollForRoll(gameRollId: string): Promise<RerollRequest | null> {
-  const rows = await db
+export async function getApprovedRerollForRoll(gameRollId: string, tx: Pick<typeof db, "select"> = db): Promise<RerollRequest | null> {
+  const rows = await tx
     .select()
     .from(rerollRequests)
     .where(and(eq(rerollRequests.gameRollId, gameRollId), eq(rerollRequests.status, "approved")))
@@ -99,21 +106,23 @@ export async function listUserRerollRequests(userId: string, limit = 30): Promis
   }));
 }
 export async function createCompletionRequest(
+  tx: Pick<typeof db, "insert">,
   seasonPlayerId: string,
   gameRollId: string,
   outcome: "passed" | "dropped",
   reason: string | null,
   rating: number | null,
+  stop?: { playerEventId: string; target: number },
+  bypass?: string,
 ): Promise<CompletionRequest> {
-  const [created] = await db
-    .insert(completionRequests)
-    .values({ seasonPlayerId, gameRollId, outcome, reason, rating, status: "pending" })
-    .returning();
+  const request = { seasonPlayerId, gameRollId, outcome, reason, rating, ...(bypass ? { bypass } : {}), status: "pending" as const };
+  const [created] = await tx.insert(completionRequests).values(request).returning();
+  if (stop) await tx.insert(tacticalStops).values({ ...stop, completionRequestId: created!.id });
   return created!;
 }
 
-export async function getPendingCompletionForRoll(gameRollId: string): Promise<CompletionRequest | null> {
-  const rows = await db
+export async function getPendingCompletionForRoll(gameRollId: string, tx: Pick<typeof db, "select"> = db): Promise<CompletionRequest | null> {
+  const rows = await tx
     .select()
     .from(completionRequests)
     .where(and(eq(completionRequests.gameRollId, gameRollId), eq(completionRequests.status, "pending")))

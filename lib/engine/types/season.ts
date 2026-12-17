@@ -20,6 +20,7 @@ export interface SeasonConfig {
     route?: import("./board").BoardRoute;
     size: number;
     loop: boolean;
+    bypasses?: boolean;
     bonusCount: number;
     penaltyCount: number;
     teleportCount: number;
@@ -28,7 +29,7 @@ export interface SeasonConfig {
     regenerateOnSave: boolean;
     perCellGenre: boolean;
   };
-  rerolls: { allowed: boolean; limitPerGame: number; requireApproval: boolean };
+  rerolls: { allowed: boolean; limitPerGame: number; requireApproval: boolean; technicalReplacements?: boolean };
   moderation: { completionRequireApproval: boolean };
   gamePool: GamePoolConfig;
   rules: { mode: "auto" | "manual" };

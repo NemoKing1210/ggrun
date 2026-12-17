@@ -113,10 +113,9 @@ export function useBoardJourneys({
 
   const offer = useCallback((journey: BoardJourney, privateResult: boolean) => {
     if (journey.seasonId !== seasonId || (playerId && journey.seasonPlayerId !== playerId)) return;
-    if (!privateResult) scheduleRefresh();
     if (privateTurns && !privateResult && journey.outcome !== "relocated") return;
     dispatch({ type: "offer", journey, privateResult, snapshot: previous.current, skip: !enabled || document.hidden });
-  }, [seasonId, playerId, enabled, privateTurns, scheduleRefresh]);
+  }, [seasonId, playerId, enabled, privateTurns]);
 
   const offerPrivate = useCallback((journey: BoardJourney) => offer(journey, true), [offer]);
   useRealtimeEvent(room, "board:journey", (journey) => {
@@ -126,6 +125,8 @@ export function useBoardJourneys({
       if (journey.seq <= lastSequence.current) return;
       lastSequence.current = journey.seq;
     }
+    // HQ shows everyone's position, even though it only plays the owner's turns.
+    scheduleRefresh();
     offer(journey, false);
   });
   useRealtimeEvent(room, "board:event", (event) => {

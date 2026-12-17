@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion, useMotionValue, animate, type AnimationPlaybackControls } from "framer-motion";
 import { BoltIcon, SparklesIcon } from "@heroicons/react/24/outline";
+import { useI18n } from "@/lib/i18n/client";
+import { format } from "@/lib/i18n/format";
+
+import styles from "./GameStage.module.css";
 
 type PreviewGame = {
   title: string;
@@ -25,6 +29,8 @@ export function InlineGameCarousel({
   targetIndex: number | null;
   onDecelerateEnd?: () => void;
 }) {
+  const { t } = useI18n();
+  const d = t.core.dashboard;
   const pool = games.length >= 6 ? games.slice(0, 14) : [...games, ...games, ...games].slice(0, 14);
   const count = pool.length || 8;
   // 6 copies for smooth long scroll
@@ -92,6 +98,11 @@ export function InlineGameCarousel({
         if (animRef.current) animRef.current.stop();
       };
     }
+    if (prefersReduced && phase === "decelerating" && targetIndex !== null) {
+      animRef.current?.stop();
+      const timer = window.setTimeout(() => onEndRef.current?.(), 0);
+      return () => window.clearTimeout(timer);
+    }
     if (phase === "revealed" || phase === "idle" || prefersReduced) {
       if (animRef.current) animRef.current.stop();
       if (targetIndex !== null && phase === "revealed") {
@@ -112,7 +123,7 @@ export function InlineGameCarousel({
   if (games.length === 0) {
     return (
       <div className="flex h-36 items-center justify-center border border-amber/20 bg-[#0e0e0d] p-4 text-center [clip-path:polygon(8px_0,100%_0,100%_calc(100%-8px),calc(100%-8px)_100%,0_100%,0_8px)]">
-        <span className="font-mono text-xs uppercase tracking-widest text-dim">Catalog empty — seeding…</span>
+        <span className="font-mono text-xs uppercase tracking-widest text-dim">{d.noPreview}</span>
       </div>
     );
   }
@@ -129,7 +140,7 @@ export function InlineGameCarousel({
         </span>
         <span className="flex items-center gap-1 font-mono text-[10px] tracking-widest text-dim">
           <span className="size-1.5 bg-amber animate-pulse [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]" aria-hidden />
-          {pool.length} titles
+          {format(d.previewCount, { n: Math.min(games.length, pool.length) })}
         </span>
       </div>
 
@@ -187,7 +198,7 @@ export function InlineGameCarousel({
 
       <div className="flex items-center justify-between border-t border-[#3d3d34] bg-raised/40 px-3 py-2">
         <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
-          {phase === "spinning" ? "spinning fast…" : phase === "decelerating" ? "braking…" : phase === "revealed" ? "selection locked" : "awaiting roll"}
+          {phase === "spinning" ? d.spinFast : phase === "decelerating" ? d.braking : phase === "revealed" ? d.locked : d.awaiting}
         </span>
         <motion.span
           className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-widest text-amber"
@@ -203,61 +214,38 @@ export function InlineGameCarousel({
   );
 }
 
+/** The same assignment stays readable after the reveal and on every return. */
 export function GameRollReveal({
   game,
+  fresh = true,
+  children,
 }: {
-  game: { title: string; coverUrl: string | null; platform: string | null };
+  game: PreviewGame;
+  fresh?: boolean;
+  children?: ReactNode;
 }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.96, y: 10 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      transition={{ type: "spring", stiffness: 300, damping: 24 }}
-      className="relative overflow-hidden border border-amber bg-amber/10 p-4 shadow-[0_0_20px_rgba(242,169,0,0.18)] [clip-path:polygon(8px_0,100%_0,100%_calc(100%-8px),calc(100%-8px)_100%,0_100%,0_8px)]"
-    >
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(242,169,0,0.13),transparent_70%)]" aria-hidden />
-      <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(to_bottom,transparent_0_3px,rgba(0,0,0,0.08)_3px_4px)] opacity-40" aria-hidden />
-      <div className="relative flex flex-col items-center gap-3 text-center sm:flex-row sm:text-left">
-        <motion.div
-          initial={{ rotate: -4, scale: 0.92 }}
-          animate={{ rotate: 0, scale: 1 }}
-          transition={{ type: "spring", stiffness: 280, damping: 18, delay: 0.12 }}
-          className="relative h-28 w-20 shrink-0 overflow-hidden border border-amber/50 bg-background shadow-[0_6px_18px_rgba(0,0,0,0.45)] [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)] sm:h-32 sm:w-24"
-        >
-          {game.coverUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={game.coverUrl} alt={game.title} className="h-full w-full object-cover" />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center bg-raised p-2 text-center font-mono text-xs text-dim">{game.title.slice(0, 20)}</div>
-          )}
-          <div className="absolute inset-0 shadow-[inset_0_0_12px_rgba(242,169,0,0.22)]" aria-hidden />
-        </motion.div>
-        <div className="min-w-0 flex-1">
-          <div className="inline-flex items-center gap-1.5 border border-amber bg-amber px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest text-black [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-            <SparklesIcon className="size-3" aria-hidden /> SELECTED
-          </div>
-          <h3 className="mt-2 line-clamp-3 font-display text-xl uppercase leading-tight tracking-wide sm:text-2xl">{game.title}</h3>
-          {game.platform ? (
-            <span className="mt-2 inline-block border border-dim/30 bg-background/60 px-2 py-0.5 font-mono text-xs uppercase tracking-widest text-dim [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-              {game.platform}
-            </span>
-          ) : null}
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.45 }} className="mt-3 flex justify-center sm:justify-start">
-            <span className="inline-flex items-center gap-1.5 bg-amber px-3 py-1 font-mono text-[11px] uppercase tracking-widest text-black shadow-[0_0_10px_rgba(242,169,0,0.3)] [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-              <span aria-hidden>⚡</span> locked in run
-            </span>
-          </motion.div>
-        </div>
+    <div className={`${styles.assignment} ${fresh ? "animate-hud-rise" : ""}`}>
+      <div className={styles.cover}>
+        {game.coverUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={game.coverUrl} alt={game.title} className="size-full object-cover" />
+        ) : (
+          <span aria-hidden className="p-2 text-center font-display text-base uppercase leading-tight text-amber [overflow-wrap:anywhere]">
+            {game.title.slice(0, 20)}
+          </span>
+        )}
       </div>
-      <motion.div
-        className="pointer-events-none absolute inset-0 border border-amber/0"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: [0, 1, 0] }}
-        transition={{ duration: 1.2, delay: 0.2, times: [0, 0.4, 1] }}
-        style={{ boxShadow: "0 0 28px rgba(242,169,0,0.35), inset 0 0 18px rgba(242,169,0,0.15)" }}
-        aria-hidden
-      />
-      <div className="hazard-tape mt-4 opacity-50" aria-hidden />
-    </motion.div>
+      <div className={styles.headline}>
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-widest">
+          <span className="inline-flex items-center gap-1 border border-amber/40 bg-amber/10 px-2 py-1 text-amber">
+            <SparklesIcon className="size-3.5" aria-hidden />{fresh ? "SELECTED" : "IN RUN"}
+          </span>
+          {game.platform && <span className="text-zinc-300">{game.platform}</span>}
+        </div>
+        <h3 className={styles.title} aria-live="polite">{game.title}</h3>
+      </div>
+      <div className={styles.brief}>{children}</div>
+    </div>
   );
 }

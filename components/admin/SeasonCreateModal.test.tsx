@@ -58,6 +58,62 @@ describe("SeasonCreateModal", () => {
     ]);
   });
 
+  it("previews the short run only on request and keeps the selected route and theme", () => {
+    const dialog = openModal();
+    const copy = t.board.routeEditor;
+    const toggle = screen.getByRole("switch", { name: cs.shortRun });
+    const preview = within(screen.getByRole("figure", { name: copy.preview }));
+    expect(screen.getByText(cs.shortRunHint)).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(preview.getByText(/40 cells/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: copy.templates.highlands.name }));
+    fireEvent.change(screen.getByRole("combobox", { name: t.board.adventure.themeLabel }), { target: { value: "fantasy" } });
+    fireEvent.click(toggle);
+    expect(preview.getByText(/24 cells/)).toBeTruthy();
+    expect(preview.getAllByRole("listitem").at(-1)?.textContent).toMatch(/–23$/);
+    fireEvent.submit(dialog.querySelector("form")!);
+    const [, form] = createSeason.mock.calls[0];
+    expect(form.get("shortRun")).toBe("1");
+    expect(form.get("board_visualTheme")).toBe("fantasy");
+    expect(JSON.parse(String(form.get("board_route")))).toEqual(routeFromTemplate("highlands"));
+  });
+
+  it("only submits the two forks with the short run and clears them when it is turned off", () => {
+    const dialog = openModal();
+    const form = dialog.querySelector("form")!;
+    const sprint = screen.getByRole("switch", { name: cs.shortRun });
+    const lane = () => screen.queryByRole("switch", { name: cs.shortRunBypasses });
+    expect(lane()).toBeNull();
+    fireEvent.click(sprint);
+    expect(lane()?.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(lane()!);
+    expect(new FormData(form).get("shortRunBypasses")).toBe("1");
+    fireEvent.click(sprint);
+    expect(new FormData(form).has("shortRunBypasses")).toBe(false);
+    fireEvent.click(sprint);
+    expect(lane()?.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(lane()!);
+    fireEvent.change(form.querySelector('select[name="cloneFrom"]')!, { target: { value: "s1" } });
+    expect(lane()).toBeNull();
+    expect(new FormData(form).has("shortRunBypasses")).toBe(false);
+  });
+
+  it("clears the short run on cloning and keeps it off when returning to a new board", () => {
+    const dialog = openModal();
+    const form = dialog.querySelector("form")!;
+    const clone = form.querySelector('select[name="cloneFrom"]')!;
+    const preview = within(screen.getByRole("figure", { name: t.board.routeEditor.preview }));
+    fireEvent.click(screen.getByRole("switch", { name: cs.shortRun }));
+    fireEvent.change(clone, { target: { value: "s1" } });
+    expect(screen.queryByRole("switch", { name: cs.shortRun })).toBeNull();
+    expect(preview.getByText(/27 cells/)).toBeTruthy();
+    expect(new FormData(form).has("shortRun")).toBe(false);
+    fireEvent.change(clone, { target: { value: "" } });
+    expect(screen.getByRole("switch", { name: cs.shortRun }).getAttribute("aria-checked")).toBe("false");
+    expect(preview.getByText(/40 cells/)).toBeTruthy();
+    expect(new FormData(form).has("shortRun")).toBe(false);
+  });
+
   it("submits title, derived slug and the picked clone source", async () => {
     const dialog = openModal();
     const title = dialog.querySelector('input[name="title"]') as HTMLInputElement;

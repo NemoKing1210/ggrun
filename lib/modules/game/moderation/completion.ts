@@ -7,6 +7,8 @@ import type { RollOutcome } from "@/lib/engine";
 import { GameLoopError } from "../service/errors";
 import { parseSeasonConfig, requireStaffActor } from "../service/helpers";
 import { applyResolvedTurn } from "../service/turn";
+import { requestedStop } from "../service/tactical-stops";
+import { tacticalStopsEnabled } from "@/lib/engine/board/tactical-stops";
 import { notifyUser } from "@/lib/modules/notifications/service";
 import { log } from "@/lib/infrastructure/logger";
 
@@ -31,6 +33,7 @@ export async function approveCompletionRequest(requestId: string): Promise<void>
 
   const config = parseSeasonConfig(season.config);
   const outcome = req.outcome as Exclude<RollOutcome, "rerolled">;
+  const stop = outcome === "passed" && tacticalStopsEnabled(config) ? await requestedStop(req.id, sp.id) : undefined;
 
   // The turn itself is not written here.
   //
@@ -47,9 +50,12 @@ export async function approveCompletionRequest(requestId: string): Promise<void>
   await applyResolvedTurn({
     sp,
     roll,
+    completionRequestId: req.id,
     outcome,
     notes: req.reason,
     rating: req.rating,
+    ...(stop ? { stop } : {}),
+    ...(req.bypass ? { bypass: req.bypass } : {}),
     config,
     feedExtra: { approvedBy: actor.id },
     extraWrites: async (tx) => {

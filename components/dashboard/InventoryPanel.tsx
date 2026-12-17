@@ -2,19 +2,12 @@
 
 import { useActionState, useEffect, useState } from "react";
 import {
-  BoltIcon,
-  ClockIcon,
-  FireIcon,
-  GiftIcon,
-  MapPinIcon,
   ShieldExclamationIcon,
   UserIcon,
 } from "@heroicons/react/24/outline";
 
 import { AvatarBadge } from "@/components/ui/AvatarBadge";
-import { HEX_CLIP, IeeArtTile, SQUARE_CLIP } from "@/components/iee/IeeArtTile";
-import { CardMeta, DurationMeter, PlayerEntryCard } from "@/components/iee/PlayerEntryCard";
-import { Badge } from "@/components/ui/Badge";
+import { IeeArtTile } from "@/components/iee/IeeArtTile";
 import { DebugError } from "@/components/ui/DebugError";
 import { Modal } from "@/components/ui/Modal";
 import { useI18n } from "@/lib/i18n/client";
@@ -22,6 +15,8 @@ import { format } from "@/lib/i18n/format";
 import type { EntryView, UseChoice } from "@/lib/engine";
 import { filterAllows } from "@/lib/engine/iee/use-guards";
 import { pickGamesAction, useItemAction } from "@/lib/modules/iee/actions";
+import { InventoryContents } from "./InventoryContents";
+import { PeerInventoryButton } from "./PeerInventoryButton";
 
 /**
  * A held item. `view` is the entry as this season plays it — name, rule text
@@ -69,51 +64,10 @@ export type TargetRow = {
   avatarUrl: string | null;
   position: number;
   targetable: boolean;
+  canInspectInventory?: boolean;
   /** Out of reach now — an effect of theirs says nobody may aim at them (wave B, spec §6.13). */
   untargetable?: boolean;
 };
-
-/**
- * Empty state as empty slots.
- *
- * A single grey sentence in a tall panel reads as a page that failed to load.
- * Drawn slots say what the panel is *for* before the sentence explains it, and
- * they hold the panel's height so the layout does not collapse.
- */
-function EmptySlots({ kind, hint }: { kind: "item" | "effect"; hint: string }) {
-  const clip = kind === "item" ? SQUARE_CLIP : HEX_CLIP;
-  return (
-    <div className="flex flex-col items-center justify-center gap-4 py-8">
-      <div className="flex gap-2.5" aria-hidden>
-        {Array.from({ length: kind === "item" ? 4 : 3 }, (_, i) => (
-          <span
-            key={i}
-            className={`size-12 border border-dashed border-dim/25 bg-black/20 ${clip}`}
-          />
-        ))}
-      </div>
-      <p className="max-w-xs text-center text-sm leading-relaxed text-dim">{hint}</p>
-    </div>
-  );
-}
-
-function PanelHeading({
-  icon: Icon,
-  children,
-  count,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  children: React.ReactNode;
-  count: number;
-}) {
-  return (
-    <div className="mb-3 flex items-center gap-2">
-      <Icon className="size-4 text-amber" aria-hidden />
-      <h2 className="font-display text-sm uppercase tracking-widest text-amber">{children}</h2>
-      {count > 0 && <span className="ammo-counter ml-auto text-xs text-dim">{count}</span>}
-    </div>
-  );
-}
 
 /** Whether one of the player's own instances is what an item's pick may take (spec §6.10). */
 function choosable(choice: UseChoice, kind: "item" | "effect", view: EntryView): boolean {
@@ -143,7 +97,8 @@ function stepsOf(view: EntryView): UseStep[] {
 }
 
 /** A use in progress: the item, and what has been picked so far. */
-type UseFlow = { row: InventoryRow; target: string | null; choice: string | null };
+type UseProgress = { id: string; target: string | null; choice: string | null };
+type UseFlow = UseProgress & { row: InventoryRow };
 
 /** The step a use waits on; null once nothing is left to pick. */
 function stepOf(flow: UseFlow): UseStep | null {
@@ -167,10 +122,8 @@ const OPTION_CLASS =
 /**
  * Held items and active statuses.
  *
- * The picture leads, the sentence follows, and the footer carries the facts a
- * player acts on — how much of the effect is left, when an item may be used
- * and on whom. Those last two used to be discoverable only by clicking Use and
- * seeing what happened.
+ * The player inspects one instance at a time. Choosing a slot is always safe.
+ * Only the separate use control, or the last step of its picker, submits.
  *
  * The target picker only offers players the server would accept — but the flag
  * is a courtesy, not the rule: `activateInventoryItem` re-checks every one of them.
@@ -180,47 +133,72 @@ export function InventoryPanel({
   statuses,
   targets,
   allowTargeting,
+  selfId,
   selfPosition,
   forbidden = false,
   deciding = false,
+  hasOpenRoll,
+  inactive = false,
 }: {
   items: InventoryRow[];
   statuses: StatusRow[];
   targets: TargetRow[];
   allowTargeting: boolean;
+  /** Required to explicitly target the holder with an item aimed at anyone. */
+  selfId?: string;
   /** Where the player stands — an item with a target filter offers only whom it allows. */
   selfPosition?: number;
   /** The player cannot use items now (wave B, spec §6.13): the uses are greyed out. */
   forbidden?: boolean;
   /** A choice waits for the player (wave B, spec §7.6): they answer it before using items. */
   deciding?: boolean;
+  hasOpenRoll?: boolean;
+  inactive?: boolean;
 }) {
   const { t, locale } = useI18n();
   const p = t.iee.panel;
   const [state, formAction, pending] = useActionState(useItemAction, {});
-  // Kept from items for now: an effect forbids them, or a choice waits first.
-  const held = forbidden || deciding;
-  const heldWhy = forbidden ? p.forbidden : deciding ? p.deciding : undefined;
-  const [flow, setFlow] = useState<UseFlow | null>(null);
+  const [dismissed, setDismissed] = useState<typeof state>();
+  const error = state === dismissed ? undefined : state.error;
+  const [selectedId, setSelectedId] = useState(() => items[0]?.id ?? statuses[0]?.id);
+  const selected = items.find((item) => item.id === selectedId)
+    ?? statuses.find((effect) => effect.id === selectedId)
+    ?? items[0] ?? statuses[0];
+  const item = selected && "chargesLeft" in selected ? selected : null;
+  const usage = item?.view.usage;
+  const cursed = usage?.activation === "cursed";
+  const passive = usage?.activation === "passive";
+  const reaction = usage?.activation === "active" && usage.window === "after_dice";
+  const active = item && !cursed && !passive && !reaction;
+  const asks = active && stepsOf(item.view).length > 0;
+  const heldWhy = inactive ? p.inactive : forbidden ? p.forbidden : deciding ? p.deciding : undefined;
+  const unavailable = heldWhy
+    ?? (!allowTargeting && usage?.target === "other" ? p.targetingDisabled
+      : hasOpenRoll && usage?.window === "before_roll" ? p.beforeGame
+        : hasOpenRoll === false && usage?.window === "on_open_roll" ? p.duringGame
+          : undefined);
+  // Resolve the ID against fresh server props so an open picker never acts
+  // on the next slot after a previously selected copy disappears.
+  const [progress, setFlow] = useState<UseProgress | null>(null);
+  const flow = progress && active && !unavailable && progress.id === item.id ? { ...progress, row: item } : null;
   const step = flow ? stepOf(flow) : null;
 
-  // Close the pickers once the action lands, so the list refreshes underneath.
+  // Two consecutive uses of one item can return the same key.
   useEffect(() => {
     if (state.ok) setFlow(null);
-  }, [state.ok]);
+  }, [state]);
 
-  // A target filter (spec §6.10): the picker offers only the players it allows,
-  // judged as the server will judge them — the server checks again.
-  const filter = flow?.row.view.usage?.filter ?? null;
-  const offered =
-    filter && selfPosition !== undefined
-      ? targets.filter((target) =>
-          filterAllows(filter, { seasonPlayerId: "self", position: selfPosition }, target, [
-            { seasonPlayerId: "self", position: selfPosition, status: "active" },
-            ...targets.map((o) => ({ seasonPlayerId: o.seasonPlayerId, position: o.position, status: "active" as const })),
-          ]),
-        )
-      : targets;
+  // The holder is a valid target for "any" even when PvP is off. Apply the
+  // same position filter to the holder and rivals, including ties for first.
+  const filter = usage?.filter;
+  const self = { seasonPlayerId: selfId ?? "self", position: selfPosition ?? 0, status: "active" as const };
+  const standings = step === "target" && filter
+    ? [self, ...targets.map(({ seasonPlayerId, position }) => ({ seasonPlayerId, position, status: "active" as const }))]
+    : [];
+  const eligible = (target: Pick<TargetRow, "position" | "seasonPlayerId">) =>
+    !filter || selfPosition === undefined || filterAllows(filter, self, target, standings);
+  const offerSelf = step === "target" && selfId && usage?.target === "any" && eligible(self);
+  const offered = step === "target" && allowTargeting ? targets.filter(eligible) : [];
 
   // What a use asks to pick: the player's own statuses and other items it may take.
   const choice = flow?.row.view.usage?.choice ?? null;
@@ -261,15 +239,15 @@ export function InventoryPanel({
    * One option of a step: the last step submits the use with everything
    * picked so far; an earlier one moves the flow on.
    */
-  const option = (at: UseStep, field: string, value: string, disabled: boolean, content: React.ReactNode) => {
+  const option = (at: UseStep, field: string, value: string, disabled: boolean, content: React.ReactNode, buttonClass = OPTION_CLASS) => {
     if (!flow) return null;
     if (nextAfter(flow, at) !== null) {
       return (
         <button
           type="button"
           disabled={pending || disabled}
-          className={OPTION_CLASS}
-          onClick={() => setFlow({ ...flow, ...(at === "target" ? { target: value } : { choice: value }) })}
+          className={buttonClass}
+          onClick={() => setFlow({ id: flow.id, target: flow.target, choice: flow.choice, [at]: value })}
         >
           {content}
         </button>
@@ -281,7 +259,7 @@ export function InventoryPanel({
         {flow.target !== null && <input type="hidden" name="targetSeasonPlayerId" value={flow.target} />}
         {flow.choice !== null && <input type="hidden" name="choiceInstanceId" value={flow.choice} />}
         <input type="hidden" name={field} value={value} />
-        <button type="submit" disabled={pending || disabled} className={OPTION_CLASS}>
+        <button type="submit" disabled={pending || disabled} className={buttonClass}>
           {content}
         </button>
       </form>
@@ -289,257 +267,111 @@ export function InventoryPanel({
   };
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <section className="hud-card p-4">
-        <PanelHeading icon={GiftIcon} count={items.length}>
-          {p.heading}
-        </PanelHeading>
+    <div className="@container min-w-0">
+      <InventoryContents
+        items={items}
+        statuses={statuses}
+        selected={selected}
+        onSelect={(id) => {
+          setDismissed(state);
+          setSelectedId(id);
+        }}
+      >
+        {active && unavailable && (
+          <span className="flex items-start gap-1.5 text-sm text-zinc-300">
+            <ShieldExclamationIcon className="mt-0.5 size-4 shrink-0 text-amber" aria-hidden />
+            {unavailable}
+          </span>
+        )}
+        {active && (
+          <form action={formAction} className="ml-auto">
+            <input type="hidden" name="inventoryId" value={item.id} />
+            <button
+              type={asks ? "button" : "submit"}
+              onClick={asks ? () => {
+                setDismissed(state);
+                setFlow({ id: item.id, target: null, choice: null });
+              } : undefined}
+              className="hud-btn hud-btn-primary min-h-11 !px-4 !py-1.5 text-sm"
+              disabled={pending || !!unavailable}
+              title={unavailable}
+            >
+              {p.use}
+            </button>
+          </form>
+        )}
+      </InventoryContents>
 
-        {held && items.length > 0 && (
-          <p className="mb-3 flex items-center gap-1.5 text-xs text-danger">
-            <ShieldExclamationIcon className="size-4 shrink-0" aria-hidden />
-            {heldWhy}
+      {error && !step && (
+        <div className="mt-3">
+          <p className="text-sm text-danger" role="alert">
+            {error}
           </p>
-        )}
-        {items.length === 0 ? (
-          <EmptySlots kind="item" hint={p.empty} />
-        ) : (
-          <ul className="flex flex-col gap-2.5">
-            {items.map((row, itemIdx) => {
-              const usage = row.view.usage;
-              const activation = usage?.activation ?? "active";
-              // A reaction item is used in the reaction window, after the dice — never from here (spec §7.4).
-              const reaction = activation === "active" && usage?.window === "after_dice";
-              const active = activation === "active" && !reaction;
-              // A cursed item is carried but inflicted: it wears the penalty's colours (spec §7.5).
-              const cursed = activation === "cursed";
-              const needsTarget = active && (usage?.target === "other" || usage?.target === "any");
-              const blocked = !allowTargeting && usage?.target === "other";
-              // Something to pick first: a target, one of the player's own, an item of the catalog.
-              const asks = stepsOf(row.view).length > 0;
+          <DebugError debug={state.debug} title="inventory" />
+        </div>
+      )}
 
-              return (
-                <PlayerEntryCard
-                  key={row.id}
-                  index={itemIdx}
-                  frame={cursed ? "border-danger/40 bg-danger/10" : "border-[#3d3d34] bg-[#1a1a1a]"}
-                  stripe={cursed ? "bg-danger" : "bg-amber/70"}
-                  tile={
-                    <IeeArtTile
-                      entryKey={row.view.key}
-                      kind="item"
-                      glyph={row.view.glyph}
-                      art={row.view.art}
-                      polarity={row.view.polarity}
-                      size="md"
-                    />
-                  }
-                  title={row.view.name[locale]}
-                  badge={
-                    <>
-                      {row.chargesLeft !== null && row.chargesLeft > 1 && (
-                        <Badge variant="amber">
-                          {format(p.charges, { count: String(row.chargesLeft) })}
-                        </Badge>
-                      )}
-                      {cursed ? (
-                        <Badge variant="danger">{p.cursed}</Badge>
-                      ) : !active && !reaction ? (
-                        <Badge variant="military">{p.passive}</Badge>
-                      ) : null}
-                    </>
-                  }
-                  description={row.view.ruleText[locale]}
-                  flavor={row.view.flavor?.[locale]}
-                  footer={
-                    <>
-                      {usage && active && (
-                        // Vocabulary shared with the catalog: these strings
-                        // describe the entry, not the admin screen they were
-                        // first written for.
-                        <CardMeta icon={MapPinIcon}>{t.iee.admin.window[usage.window]}</CardMeta>
-                      )}
-                      {reaction && <CardMeta icon={BoltIcon}>{p.reactionMeta}</CardMeta>}
-                      {usage && needsTarget && (
-                        <CardMeta icon={UserIcon}>
-                          {usage.filter ? p.filter[usage.filter] : t.iee.admin.target[usage.target]}
-                        </CardMeta>
-                      )}
-                      {/* Never used: it says what sets it off instead of offering a button. */}
-                      {!active && !reaction && (
-                        <CardMeta icon={cursed ? FireIcon : BoltIcon}>{cursed ? p.cursedMeta : p.passiveMeta}</CardMeta>
-                      )}
-                      {active &&
-                        (asks ? (
-                          <button
-                            type="button"
-                            className="hud-btn hud-btn-primary ml-auto !px-4 !py-1.5 text-xs"
-                            onClick={() => setFlow({ row, target: null, choice: null })}
-                            disabled={pending || held || (needsTarget && blocked)}
-                            title={held ? heldWhy : needsTarget && blocked ? p.targetingDisabled : undefined}
-                          >
-                            {p.use}
-                          </button>
-                        ) : (
-                          <form action={formAction} className="ml-auto">
-                            <input type="hidden" name="inventoryId" value={row.id} />
-                            <button
-                              type="submit"
-                              className="hud-btn hud-btn-primary !px-4 !py-1.5 text-xs"
-                              disabled={pending || held}
-                              title={heldWhy}
-                            >
-                              {p.use}
-                            </button>
-                          </form>
-                        ))}
-                    </>
-                  }
-                />
-              );
-            })}
-          </ul>
-        )}
-
-        {state.error && (
-          <div className="mt-3">
-            <p className="text-sm text-danger" role="alert">
-              {state.error}
-            </p>
-            <DebugError debug={state.debug} title="inventory" />
-          </div>
-        )}
-      </section>
-
-      <section className="hud-card p-4">
-        <PanelHeading icon={BoltIcon} count={statuses.length}>
-          {p.statusesHeading}
-        </PanelHeading>
-
-        {statuses.length === 0 ? (
-          <EmptySlots kind="effect" hint={p.statusesEmpty} />
-        ) : (
-          <ul className="flex flex-col gap-2.5">
-            {statuses.map((row, statusIdx) => {
-              const negative = row.view.polarity === "negative";
-              const tone = negative ? "danger" : "military";
-
-              // The season's duration is the denominator — it is what turns
-              // "1 left" into "1 of 3 left".
-              const unit = row.view.duration?.unit ?? "permanent";
-              const total = row.view.duration?.count ?? null;
-              const left = row.remaining;
-              const leftLabel =
-                left === null
-                  ? null
-                  : unit === "next_game"
-                    ? p.expiresNextGame
-                    : format(
-                        unit === "rolls"
-                          ? p.expiresIn
-                          : unit === "triggers"
-                            ? p.expiresCharges
-                            : unit === "moves"
-                              ? p.expiresMoves
-                              : p.expiresPassed,
-                        { count: String(left) },
-                      );
-
-              return (
-                <PlayerEntryCard
-                  key={row.id}
-                  index={statusIdx}
-                  frame={
-                    negative ? "border-danger/40 bg-danger/10" : "border-military/40 bg-military/10"
-                  }
-                  stripe={negative ? "bg-danger" : "bg-military"}
-                  tile={
-                    <IeeArtTile
-                      entryKey={row.view.key}
-                      kind="effect"
-                      glyph={row.view.glyph}
-                      art={row.view.art}
-                      polarity={row.view.polarity}
-                      size="md"
-                    />
-                  }
-                  title={row.view.name[locale]}
-                  badge={
-                    <Badge variant={negative ? "danger" : "military"}>
-                      {negative ? t.iee.polarity.negative : t.iee.polarity.positive}
-                    </Badge>
-                  }
-                  description={row.view.ruleText[locale]}
-                  flavor={row.view.flavor?.[locale]}
-                  footer={
-                    <>
-                      {left !== null && leftLabel !== null ? (
-                        <DurationMeter left={left} total={total} tone={tone} label={leftLabel} />
-                      ) : (
-                        <CardMeta icon={ClockIcon}>{p.permanent}</CardMeta>
-                      )}
-                      <CardMeta icon={row.castByUsername ? UserIcon : MapPinIcon}>
-                        {row.castByUsername
-                          ? format(p.castBy, { name: row.castByUsername })
-                          : p.fromCell}
-                      </CardMeta>
-                    </>
-                  }
-                />
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      <Modal open={step === "target"} onClose={() => setFlow(null)}>
+      <Modal open={step === "target"} onClose={() => setFlow(null)} labelledBy={p.targetTitle} panelClassName="max-w-xl p-3 sm:p-5">
         <div>
           <h3 className="font-display text-lg uppercase tracking-widest">{p.targetTitle}</h3>
+          {flow && <p className="mt-2 text-base font-semibold text-amber">{flow.row.view.name[locale]}</p>}
+          {offered.some((row) => row.canInspectInventory !== false) && (
+            <p className="mt-1 text-base leading-tight text-zinc-300">{p.peer.targetHint}</p>
+          )}
           <p className="mt-1 text-sm text-dim">{p.targetHint}</p>
           <div className="hazard-tape mt-3 opacity-60" aria-hidden />
         </div>
 
-        {offered.length === 0 ? (
+        {!offerSelf && offered.length === 0 ? (
           <p className="mt-4 text-sm text-dim">{p.targetNone}</p>
         ) : (
           <ul className="mt-4 flex max-h-80 flex-col gap-2 overflow-y-auto">
-            {offered.map((target) => (
-              <li key={target.seasonPlayerId}>
-                {option(
-                  "target",
-                  "targetSeasonPlayerId",
-                  target.seasonPlayerId,
-                  !target.targetable || target.untargetable === true,
-                  <>
-                    <AvatarBadge
-                      size="sm"
-                      square
-                      name={target.displayName ?? target.username}
-                      seed={target.username}
-                      src={target.avatarUrl}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm text-zinc-100">
-                        {target.displayName ?? target.username}
-                      </span>
-                      <span className="ammo-counter text-[11px] text-dim">#{target.position}</span>
-                    </span>
-                    {(!target.targetable || target.untargetable === true) && (
-                      <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-widest text-dim">
-                        <ShieldExclamationIcon className="size-3.5" aria-hidden />
-                        {target.targetable ? p.targetOutOfReach : p.targetProtected}
-                      </span>
-                    )}
-                  </>,
-                )}
+            {offerSelf && (
+              <li>
+                {option("target", "targetSeasonPlayerId", selfId, false, <>
+                  <UserIcon className="size-5 text-amber" aria-hidden />
+                  {p.targetSelf}
+                </>)}
               </li>
-            ))}
+            )}
+            {offered.map((target) => {
+              const name = target.displayName || target.username;
+              const blocked = !target.targetable || target.untargetable === true;
+              return (
+                <li key={target.seasonPlayerId} className="flex flex-wrap items-center gap-2 border border-[#44443b] bg-background p-2">
+                  <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-2">
+                    <AvatarBadge size="sm" square name={name} seed={target.username} src={target.avatarUrl} className="shrink-0" />
+                    <div className="min-w-0">
+                      <span className="block truncate text-base font-semibold">{name}</span>
+                      <span className="block truncate font-mono text-xs text-dim">#{target.position} · @{target.username}</span>
+                      {blocked && (
+                        <span className="inline-flex items-center gap-1 text-xs uppercase text-amber">
+                          <ShieldExclamationIcon className="size-4 shrink-0" aria-hidden />
+                          {target.targetable ? p.targetOutOfReach : p.targetProtected}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="ml-auto flex flex-wrap items-center gap-2">
+                    {target.canInspectInventory !== false && <PeerInventoryButton player={target} />}
+                    {option(
+                      "target", "targetSeasonPlayerId", target.seasonPlayerId, blocked,
+                      <>
+                        {flow && nextAfter(flow, "target") ? p.peer.choose : p.use}{" "}
+                        <span className="sr-only">· {name}</span>
+                      </>,
+                      "hud-btn hud-btn-primary min-h-11 !px-3 text-xs disabled:cursor-not-allowed disabled:opacity-50",
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
 
-        {state.error && (
+        {error && (
           <p className="mt-3 text-sm text-danger" role="alert">
-            {state.error}
+            {error}
           </p>
         )}
 
@@ -550,7 +382,7 @@ export function InventoryPanel({
         </div>
       </Modal>
 
-      <Modal open={step === "choice"} onClose={() => setFlow(null)}>
+      <Modal open={step === "choice"} onClose={() => setFlow(null)} labelledBy={p.choiceTitle}>
         <div>
           <h3 className="font-display text-lg uppercase tracking-widest">{p.choiceTitle}</h3>
           <p className="mt-1 text-sm text-dim">{p.choiceHint}</p>
@@ -585,9 +417,9 @@ export function InventoryPanel({
           </ul>
         )}
 
-        {state.error && (
+        {error && (
           <p className="mt-3 text-sm text-danger" role="alert">
-            {state.error}
+            {error}
           </p>
         )}
 
@@ -598,7 +430,7 @@ export function InventoryPanel({
         </div>
       </Modal>
 
-      <Modal open={step === "pick"} onClose={() => setFlow(null)}>
+      <Modal open={step === "pick"} onClose={() => setFlow(null)} labelledBy={pickOffer ? p.pickTitle[pickOffer.kind] : undefined}>
         <div>
           <h3 className="font-display text-lg uppercase tracking-widest">{pickOffer ? p.pickTitle[pickOffer.kind] : ""}</h3>
           <p className="mt-1 text-sm text-dim">{pickOffer?.kind === "cell" ? p.pickCellHint : p.pickHint}</p>
@@ -661,9 +493,9 @@ export function InventoryPanel({
           <p className="mt-4 text-sm text-dim">{p.pickNone}</p>
         )}
 
-        {state.error && (
+        {error && (
           <p className="mt-3 text-sm text-danger" role="alert">
-            {state.error}
+            {error}
           </p>
         )}
 
@@ -674,7 +506,7 @@ export function InventoryPanel({
         </div>
       </Modal>
 
-      <Modal open={step === "entry"} onClose={() => setFlow(null)}>
+      <Modal open={step === "entry"} onClose={() => setFlow(null)} labelledBy={p.entryTitle}>
         <div>
           <h3 className="font-display text-lg uppercase tracking-widest">{p.entryTitle}</h3>
           <p className="mt-1 text-sm text-dim">{p.entryHint}</p>
@@ -706,9 +538,9 @@ export function InventoryPanel({
           </ul>
         )}
 
-        {state.error && (
+        {error && (
           <p className="mt-3 text-sm text-danger" role="alert">
-            {state.error}
+            {error}
           </p>
         )}
 

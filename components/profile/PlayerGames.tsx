@@ -20,6 +20,7 @@ import { EmptyState } from "@/components/ui/page-header";
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import type { GameSummary } from "@/components/dashboard/RollCard";
+import { GameTipControls, type TipEditor } from "@/components/dashboard/GameTipControls";
 
 export interface PlayerGameRow {
   id: string;
@@ -28,6 +29,7 @@ export interface PlayerGameRow {
   resolvedAt: string | null;
   rating: number | null;
   notes: string | null;
+  tipEditor?: TipEditor;
   seasonTitle: string;
   game: GameSummary | null;
 }
@@ -242,6 +244,7 @@ export function PlayerGames({ games }: { games: PlayerGameRow[] }) {
                 </p>
               ) : null}
 
+              {roll.tipEditor && <GameTipControls rollId={roll.id} title={roll.game?.title ?? ""} editor={roll.tipEditor} />}
               <div className="mt-auto flex items-center justify-between gap-2 border-t border-dim/15 pt-3">
                 <time dateTime={roll.rolledAt} className="font-mono text-[11px] tracking-wide text-dim">
                   {timeLabel(roll)}

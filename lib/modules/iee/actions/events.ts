@@ -20,10 +20,13 @@ export async function submitEventProofAction(
   const actor = await getCurrentUser();
   const playerEventId = String(formData.get("playerEventId") ?? "");
   try {
+    const submittedAt = String(formData.get("submittedAt") ?? "");
     await submitEventProofUseCase({
       playerEventId,
       proof: String(formData.get("proof") ?? ""),
+      ...(submittedAt ? { submittedAt } : {}),
     });
+    revalidatePath("/admin/moderation");
     revalidatePath("/dashboard");
     revalidatePath("/feed");
     return { ok: "submitted" };
@@ -37,7 +40,7 @@ export async function submitEventProofAction(
 
 async function judge(
   formData: FormData,
-  outcome: "approved" | "rejected",
+  outcome: "approved" | "rejected" | "revision",
 ): Promise<ActionState> {
   const actor = await getCurrentUser();
   const playerEventId = String(formData.get("playerEventId") ?? "");
@@ -45,10 +48,12 @@ async function judge(
     await resolveEventUseCase({
       playerEventId,
       outcome,
+      submittedAt: String(formData.get("submittedAt") ?? ""),
       adminNote: String(formData.get("adminNote") ?? ""),
     });
     revalidatePath("/admin/moderation");
     revalidatePath("/dashboard");
+    revalidatePath("/board");
     revalidatePath("/feed");
     log.info("iee.event.judge", { actorId: actor?.id ?? null, playerEventId, outcome });
     return { ok: outcome };
@@ -74,6 +79,13 @@ export async function rejectEventAction(
   return judge(formData, "rejected");
 }
 
+export async function requestEventRevisionAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  return judge(formData, "revision");
+}
+
  // --- Bulk verdicts ------------------------------------------------------------
  //
  // Same contract as the moderation bulk bar: every pending submission goes
@@ -95,9 +107,10 @@ export async function rejectEventAction(
   const actor = await getCurrentUser();
   if (ids.length === 0) return;
   const failed: string[] = [];
-  for (const id of ids) {
+  for (const token of ids) {
+    const [id, submittedAt = ""] = token.split("@");
     try {
-      await resolveEventUseCase({ playerEventId: id, outcome, adminNote });
+      await resolveEventUseCase({ playerEventId: id, outcome, adminNote, submittedAt });
     } catch (e) {
       failed.push(id);
       log.error("iee.event.bulk_judge", {
@@ -117,6 +130,7 @@ export async function rejectEventAction(
   });
   revalidatePath("/admin/moderation");
   revalidatePath("/dashboard");
+  revalidatePath("/board");
   revalidatePath("/feed");
   if (ok === 0) throw new Error(`Bulk ${outcome} failed for all ${ids.length} submissions`);
  }

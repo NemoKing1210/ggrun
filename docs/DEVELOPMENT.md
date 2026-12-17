@@ -173,8 +173,9 @@ cannot pass `onSubmit` — don't try.
 stricter than `requireStaff` — judges cannot manage users. Self-block /
 self-delete / self-demote are forbidden (`adminSelf*` codes).
 - **Season statuses** use an explicit transition map
-`draft→active→paused→finished→archived` (`lib/modules/season/service`);
-moving to `active` resets participant positions/balances. The roll FSM
+in `lib/modules/season/service`. Starting a draft initializes positions, starting
+balances and streaks. Resuming a paused run preserves progress and the start time.
+The explicit reset clears history. The roll FSM
 (`lib/engine/roll/state-machine.ts`) is `rolled→in_progress→ passed|dropped|rerolled`; `canReroll`/`requestReroll` are pure helpers.
 - **Cell effects** are pluggable: `CELL_EFFECTS` registry in
 `lib/engine/board/cell-effects/` (key = cellType or `config.effectKey`);

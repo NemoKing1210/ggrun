@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n/client";
-import type { Dictionary } from "@/lib/i18n/dictionaries";
+import { getDictionary, type Dictionary } from "@/lib/i18n/dictionaries";
+import { buildNotification, type BuiltNotification } from "@/lib/engine/notifications";
 
 import type { NotificationBroadcast } from "@/lib/realtime/protocol";
 
@@ -45,6 +46,35 @@ const maxAnchorDepth = (html: string) => {
   }
   return max;
 };
+
+describe("technical replacement notices", () => {
+  const input = { seasonTitle: "Run One", rollId: "roll-1", requestId: "req-1", data: { technical: true } };
+
+  it.each(["en", "ru", "uk"] as const)("sends players to the free swap and staff to the queue in %s", (locale) => {
+    const dict = getDictionary(locale);
+    const card = (notice: BuiltNotification) => renderToStaticMarkup(
+      <I18nProvider locale={locale} t={dict}>
+        <NotificationCard item={item(notice)} unread />
+      </I18nProvider>,
+    );
+    const receipt = card(buildNotification("reroll_requested", input));
+    const staff = card(buildNotification("reroll_requested", { ...input, data: { technical: true, review: true } }));
+    const granted = card(buildNotification("reroll_approved", input));
+    const declined = card(buildNotification("reroll_rejected", { ...input, adminNote: "Please retry" }));
+
+    expect(receipt).toContain(dict.notifications.title.technicalRequested);
+    expect(receipt).toContain('href="/dashboard"');
+    expect(staff).toContain(dict.notifications.title.technicalReview);
+    expect(staff).toContain("Run One");
+    expect(staff).toContain(dict.notifications.actions.openModeration);
+    expect(staff.match(/href="\/admin\/moderation\?tab=rerolls"/g)).toHaveLength(2);
+    expect(granted).toContain(dict.notifications.title.technicalApproved);
+    expect(granted).toContain(dict.core.dashboard.technical.replace);
+    expect(declined).toContain(dict.notifications.title.technicalRejected);
+    expect(declined).toContain("Please retry");
+    for (const html of [receipt, staff, granted, declined]) expect(html).not.toContain("{game}");
+  });
+});
 
 describe("NotificationCard", () => {
   it("keeps the card anchor and action links as siblings", () => {

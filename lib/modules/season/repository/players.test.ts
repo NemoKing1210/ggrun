@@ -138,6 +138,7 @@ describe("getLeaderboard", () => {
         bannerUrl: null,
         bio: null,
         links: { site: "x" },
+        isBlocked: true,
         lastSeenAt: null,
       },
     ]);
@@ -154,6 +155,7 @@ describe("getLeaderboard", () => {
         bannerUrl: null,
         bio: null,
         links: { site: "x" },
+        isBlocked: true,
         lastSeenAt: null,
       },
     ]);

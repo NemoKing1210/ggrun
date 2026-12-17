@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CHALLENGE_TRACKS } from "../types/iee";
 import { DEFAULT_SEASON_CONFIG } from "./defaults";
 import { int } from "./helpers";
 
@@ -93,6 +94,18 @@ export const IeeConfigSchema = z.object({
   // entries. An old config that still carries it parses — unknown keys are
   // dropped — and loses it on the next save.
   events: z.array(z.string()).default([]),
+  challengeTracks: z.record(z.string().min(1), z.enum(CHALLENGE_TRACKS)).optional(),
+  challengeOnFirstRoll: z.boolean().default(DEFAULT_SEASON_CONFIG.iee.challengeOnFirstRoll),
+  firstRollEvent: z.string().min(1).optional(),
+  milestones: z.boolean().default(DEFAULT_SEASON_CONFIG.iee.milestones),
+  routeChapters: z.boolean().optional(),
+  expedition: z.object({
+    bridge: z.string().trim().min(1).optional(),
+    observatory: z.string().trim().min(1).optional(),
+    target: int(1).max(100).default(2),
+  }).optional(),
+  tacticalStops: z.boolean().default(DEFAULT_SEASON_CONFIG.iee.tacticalStops),
+  lighthouse: z.boolean().default(DEFAULT_SEASON_CONFIG.iee.lighthouse),
   // --- season-wide limits (spec §4.5) ---
   maxActiveEffectsPerPlayer: z.union([int(0).max(100), z.null()]).default(null),
   tagLimits: z.record(TagSchema, int(0).max(100)).default({}),
