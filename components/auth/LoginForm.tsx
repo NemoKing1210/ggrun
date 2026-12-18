@@ -21,7 +21,6 @@ import { useI18n } from "@/lib/i18n/client";
 import { Input } from "@/components/ui/Input";
 import { DebugError } from "@/components/ui/DebugError";
 import { Field } from "@/components/ui/Field";
-import { Badge } from "@/components/ui/Badge";
 
 const initial: FormState = {};
 
@@ -39,9 +38,8 @@ export function LoginForm() {
         </span>
         <div className="min-w-0">
           <h1 className="font-display text-2xl uppercase tracking-widest leading-none text-amber">{t.core.auth.loginTitle}</h1>
-          <p className="mt-1 font-mono text-xs uppercase tracking-widest text-dim">{t.core.auth.loginSubtitle}</p>
+          <p className="mt-1 text-base leading-snug text-zinc-300">{t.core.auth.loginSubtitle}</p>
         </div>
-        <Badge variant="dim" size="sm" className="ml-auto hidden sm:inline-flex font-mono">SECURE</Badge>
       </div>
       <div className="hazard-tape my-4 opacity-60" aria-hidden />
 

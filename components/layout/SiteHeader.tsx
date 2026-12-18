@@ -110,7 +110,7 @@ export function SiteHeader({
                   title={user.displayName ?? user.username}
                 >
                   <AvatarWithPresence lastSeenAt={user.lastSeenAt ?? null} size="sm">
-                    <AvatarBadge size="sm" name={user.displayName ?? user.username} src={user.avatarUrl ?? null} className="!border-0" />
+                    <AvatarBadge size="sm" seed={user.username} name={user.displayName ?? user.username} src={user.avatarUrl ?? null} className="!border-0" />
                   </AvatarWithPresence>
                   <span className="hidden max-w-[8rem] truncate text-current lg:inline">{user.displayName ?? user.username}</span>
                 </Link>
@@ -193,7 +193,7 @@ export function SiteHeader({
                       className="flex no-underline items-center gap-2 border-l-2 border-transparent px-3 py-2.5 uppercase tracking-widest hover:text-amber"
                     >
                       <AvatarWithPresence lastSeenAt={user.lastSeenAt ?? null} size="sm">
-                        <AvatarBadge size="sm" name={user.displayName ?? user.username} src={user.avatarUrl ?? null} className="!border-0" />
+                        <AvatarBadge size="sm" seed={user.username} name={user.displayName ?? user.username} src={user.avatarUrl ?? null} className="!border-0" />
                       </AvatarWithPresence>
                       {user.displayName ?? user.username}
                     </Link>

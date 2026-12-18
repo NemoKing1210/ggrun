@@ -32,6 +32,15 @@
   clip-path: var(--cut);
 }
 .tool { display: grid; place-items: center; }
+.tool.locate { display: flex; align-items: center; justify-content: center; gap: 5px; padding-inline: 8px; flex: none; color: var(--hud-amber); white-space: nowrap; }
+.firstVisit { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-left: 12px; background: #302d20; font-size: 15px; line-height: 1.15; color: #f3edda; }
+.firstVisit button { flex: none; display: grid; place-items: center; width: 40px; min-height: 40px; color: var(--hud-amber); }
+@container (max-width: 379px) {
+  .tool.locate span { display: none; }
+}
+@media (max-height: 480px) {
+  .firstVisit { display: none; }
+}
 .tool svg, .summary svg { width: 20px; height: 20px; }
 .tool:disabled { opacity: .4; }
 .tool[aria-pressed=true], .tool:enabled:hover, .nav button:hover, .landmarks button:hover, .goalButton:hover {

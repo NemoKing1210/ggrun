@@ -73,7 +73,7 @@ export function BoardCharacter({ viewer, participant }: BoardCharacterProps) {
       <button ref={trigger} type="button" aria-expanded={open} aria-controls={open ? panelId : undefined}
         aria-label={label} title={label} onClick={() => setOpen(!open)}
         className="hud-btn flex h-11 min-w-11 items-center justify-center gap-2 !p-[5px] text-left aria-expanded:!border-amber min-[1091px]:!pr-2">
-        <AvatarBadge name={name} src={viewer.avatarUrl} square />
+        <AvatarBadge seed={viewer.username} name={name} src={viewer.avatarUrl} square />
         <span className="hidden max-w-28 min-w-0 min-[1091px]:block">
           <span className="block truncate text-sm leading-4 tracking-normal normal-case">{name}</span>
           {participant && (
@@ -92,7 +92,7 @@ export function BoardCharacter({ viewer, participant }: BoardCharacterProps) {
           <div className="flex items-center gap-3">
             <Link href={`/players/${encodeURIComponent(viewer.username)}`} onClick={() => setOpen(false)}
               className="group flex min-h-11 min-w-0 flex-1 items-center gap-2 no-underline">
-              <AvatarBadge name={name} src={viewer.avatarUrl} className="shrink-0" />
+              <AvatarBadge seed={viewer.username} name={name} src={viewer.avatarUrl} className="shrink-0" />
               <span className="min-w-0">
                 <span className="block truncate font-display text-base leading-tight">{name}</span>
                 <span className="flex items-center gap-1 text-xs text-amber group-hover:underline">

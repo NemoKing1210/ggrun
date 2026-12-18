@@ -127,7 +127,7 @@ export async function resolveGameRoll(
     if (technical && !config.rerolls.technicalReplacements) throw new GameLoopError("gameNotAllowed");
     const rerollRequireApproval = technical || config.rerolls.requireApproval !== false;
     const reason = params.reason?.trim() ?? "";
-    if (!approved && reason.length < 5) throw new GameLoopError("formReasonRequired");
+    if (!approved && rerollRequireApproval && reason.length < 5) throw new GameLoopError("formReasonRequired");
     if (!technical) {
       if (roll.maxDifficultyAcceptedAt) throw new GameLoopError("gameChallengeLocked");
       if (!config.rerolls.allowed || !canReroll(sp.rerollsUsed, config)) throw new GameLoopError("gameRerollLimit");

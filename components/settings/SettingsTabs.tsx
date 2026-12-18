@@ -14,6 +14,7 @@ type TabKey = "profile" | "sessions";
 type Props = {
   initialTab: TabKey;
   user: {
+    username: string;
     displayName: string | null;
     bio: string | null;
     avatarUrl: string | null;
@@ -63,7 +64,7 @@ export function SettingsTabs({ initialTab, user, sessions, currentSessionId }: P
   return (
     <div className="flex flex-col gap-6">
       {/* Tab strip */}
-      <nav className="flex flex-wrap gap-1.5 border-b border-[#3d3d34] pb-1" aria-label="Settings tabs">
+      <nav className="flex flex-wrap gap-1.5 border-b border-[#3d3d34] pb-1" aria-label={t.settings.heading}>
         {tabs.map(({ key, icon: Icon, count }) => {
           const isActive = activeTab === key;
           return (
@@ -95,8 +96,9 @@ export function SettingsTabs({ initialTab, user, sessions, currentSessionId }: P
       </nav>
 
       {/* Panels */}
-      {activeTab === "profile" ? (
+      <div hidden={activeTab !== "profile"}>
         <SettingsForm
+          username={user.username}
           displayName={user.displayName}
           bio={user.bio}
           avatarUrl={user.avatarUrl}
@@ -105,7 +107,8 @@ export function SettingsTabs({ initialTab, user, sessions, currentSessionId }: P
           locale={user.locale}
           links={user.links}
         />
-      ) : (
+      </div>
+      {activeTab === "sessions" && (
         <SettingsSessions sessions={sessions} currentSessionId={currentSessionId} locale={user.locale} />
       )}
     </div>

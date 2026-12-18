@@ -427,8 +427,9 @@ Keep text and controls flat. Show the conditions and their source on the
 card and in the pass dialog. At narrow widths, move secondary metadata
 into Details and keep the four actions in a two-column grid.
 
-Place `InventoryLauncher`, `FieldWatch` and challenges beside the current
-game, stacking them below it on narrow screens. Keep the viewer first in
+Show challenges directly after the game and checkpoint choice. Place
+`InventoryLauncher`, the event wheel and `FieldWatch` in the adjacent
+column, stacking them after challenges on narrow screens. Keep the viewer first in
 `FieldWatch`. For an active runner, show the nearest active runner ahead,
 then the closest behind and anyone active on the same cell. Break ties
 and fill the remaining rows in standings order. Use cell numbers for
@@ -437,10 +438,13 @@ shows a public game or status, cell number and, for other runners, the
 signed difference from the viewer's cell. Selecting a row opens the map
 and follows that runner.
 
-Give `RouteField` the full width below these columns, before both histories.
+Give `RouteField` the full width below these columns, before shared goals
+and the combined history. Group games with their moves by roll id. Keep
+moves with no matching game visible in the same timeline.
 The current cell number and public board link stay visible when folded.
 A confirmed move temporarily expands the field and then restores the
-player's preference.
+player's preference. Show the confirmed result above the field with a
+shortcut back to the next game and any available wheel or checkpoint.
 
 On linear runs with checkpoints enabled, keep the next target and distance
 visible even when HQ collapses the field. A trophy marks a checkpoint and
@@ -540,7 +544,8 @@ approved challenges and personal beacon credit on the owner's view.
 The three public board routes use the dedicated `app/(field)` layout.
 They fill the viewport without the shared site header, breadcrumbs or footer.
 Keep navigation and view switching in the top-left menu, including links
-to the selected season's feed, rules and standings. The top-right avatar
+to the selected season's feed, rules and standings. Keep a direct link to
+HQ next to the menu for signed-in players. The top-right avatar
 opens the player's status, position, balance, current game, effects and
 inventory. Share the inventory model with HQ. Guests get a sign-in link.
 Selecting a lone inspectable rival opens their inventory directly. At a

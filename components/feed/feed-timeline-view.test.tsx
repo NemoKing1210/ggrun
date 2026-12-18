@@ -78,6 +78,40 @@ describe("FeedTimelineView empty states", () => {
 });
 
 describe("FeedTimelineView rows", () => {
+  it("shows a turn once, retaining the game, dice, public comment, rating and landing details", () => {
+    renderView({ locale: "ru", rows: [
+      row({ id: "move", seasonPlayerId: "sp1", eventType: "moved",
+        payload: { from: 2, to: 6, dice: [2, 2], cellType: "bonus", bypassed: true } }),
+      row({ id: "extra", seasonPlayerId: "sp1", eventType: "completion_approved", payload: {} }),
+      row({ id: "pass", seasonPlayerId: "sp1", eventType: "game_passed",
+        payload: { title: "Hades", dice: [2, 2], rating: 8, notes: "Great game!" } }),
+    ] });
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    const [turn, decision] = items;
+    expect(turn.textContent).toContain("Hades");
+    expect(turn.textContent).toContain("Great game!");
+    expect(turn.textContent).toContain("8/10");
+    expect(turn.textContent?.match(/2 \+ 2/g)).toHaveLength(1);
+    expect(turn.textContent).toContain(getDictionary("ru").core.cellTypes.bonus);
+    expect(turn.textContent).toContain("по обходу");
+    expect(screen.getByRole("link", { name: "Показать клетку №6 на карте" }).getAttribute("href"))
+      .toBe("/board?cell=6#adventure-map");
+    expect(decision.textContent).toContain("судья принял отчёт");
+    expect(turn.textContent).not.toMatch(/game_passed|moved|bonus/);
+  });
+
+  it("names season resets and all review events without printing judge comments or internal codes", () => {
+    renderView({ rows: ["season_reset", "completion_requested", "completion_approved", "completion_rejected"]
+      .map((eventType) => row({ id: eventType, eventType, payload: { reason: "Judge comments" } })) });
+    const texts = screen.getAllByRole("listitem").map((item) => item.textContent).join(" ");
+    expect(texts).toContain(t.feed.seasonReset);
+    expect(texts).toContain(t.feed.actions.completionRequested);
+    expect(texts).toContain(t.feed.actions.completionApproved);
+    expect(texts).toContain(t.feed.actions.completionRejected);
+    expect(texts).not.toMatch(/season_reset|completion_|Judge comments/);
+  });
+
   it("renders one list item per row carrying its event type", () => {
     renderView({
       rows: [
@@ -94,14 +128,14 @@ describe("FeedTimelineView rows", () => {
     ]);
   });
 
-  it("links the player and shows the rolled title with dice text", () => {
+  it("links the player and shows the rolled title only once", () => {
     renderView({ rows: [row({ eventType: "game_rolled", payload: { title: "Doom" } })] });
     const profileLinks = screen
       .getAllByRole("link")
       .filter((a) => a.getAttribute("href") === "/players/ada");
     expect(profileLinks.length).toBeGreaterThan(0);
     expect(screen.getByText(/rolled a game: “Doom”/)).toBeTruthy();
-    expect(screen.getByText("“Doom”")).toBeTruthy();
+    expect(screen.getByRole("listitem").textContent?.match(/Doom/g)).toHaveLength(1);
   });
 
   it("falls back to the generic player label when the row has no name", () => {
@@ -111,7 +145,7 @@ describe("FeedTimelineView rows", () => {
     expect(screen.getByText(t.feed.seasonStarted)).toBeTruthy();
   });
 
-  it("renders the dice chip and suffix for a passed game", () => {
+  it("includes the dice in the sentence for a passed game", () => {
     renderView({
       rows: [row({ eventType: "game_passed", payload: { dice: [3, 4] } })],
     });
@@ -399,7 +433,7 @@ describe("FeedTimelineView rows", () => {
   it("falls back to an avatar when the row has no image", () => {
     const { container } = renderView({ rows: [row({ avatarUrl: null })] });
     expect(container.querySelector("img")).toBeNull();
-    expect(screen.getByText("“Doom”")).toBeTruthy();
+    expect(screen.getByText(/“Doom”/)).toBeTruthy();
   });
 
   it("renders the cover image when the row carries one", () => {

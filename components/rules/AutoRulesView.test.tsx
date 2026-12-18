@@ -39,6 +39,29 @@ const render = (cfg: SeasonConfig, locale: Locale = "en") => {
 };
 
 describe("AutoRulesView — optional replacements and bypasses", () => {
+  it.each(["en", "ru", "uk"] as const)("puts the turn and the seasonal reroll allowance before detailed rules in %s", (locale) => {
+    const cfg = config({});
+    const rt = getDictionary(locale).rules;
+    cfg.moderation = { completionRequireApproval: true };
+    cfg.rerolls = { allowed: true, requireApproval: true, limitPerGame: 3 };
+    const html = render(cfg, locale);
+    for (const text of [rt.draw, rt.pass, rt.drop, rt.moderation, rt.swapApproval, rt.swap, format(rt.rerollsOn, { limit: 3 })]) {
+      expect(html).toContain(text);
+      expect(html.indexOf(text)).toBeLessThan(html.indexOf(rt.tocTitle));
+    }
+    expect(html).not.toContain(rt.rerollsOff);
+    cfg.rerolls.requireApproval = false;
+    cfg.moderation.completionRequireApproval = false;
+    const instant = render(cfg, locale);
+    expect(instant).toContain(rt.swap);
+    expect(instant).not.toContain(rt.swapApproval);
+    expect(instant).not.toContain(rt.moderation);
+    cfg.rerolls.limitPerGame = 0;
+    const disabled = render(cfg, locale);
+    expect(disabled).toContain(rt.rerollsOff);
+    expect(disabled).not.toContain(rt.swap);
+  });
+
   it.each(["en", "ru", "uk"] as const)("explains real road choices separately from temporary bypasses in %s", (locale) => {
     const cfg = config({});
     const t = getDictionary(locale);

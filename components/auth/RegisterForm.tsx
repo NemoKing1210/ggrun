@@ -14,7 +14,6 @@ import {
   ExclamationTriangleIcon,
   ShieldCheckIcon,
   ArrowRightIcon,
-  LinkIcon,
 } from "@heroicons/react/24/outline";
 
 import { registerAction } from "@/lib/modules/auth/actions/register";
@@ -24,7 +23,6 @@ import { useI18n } from "@/lib/i18n/client";
 import { Input } from "@/components/ui/Input";
 import { DebugError } from "@/components/ui/DebugError";
 import { Field } from "@/components/ui/Field";
-import { Badge } from "@/components/ui/Badge";
 
 const initial: FormState = {};
 
@@ -51,9 +49,8 @@ export function RegisterForm({
         </span>
         <div className="min-w-0">
           <h1 className="font-display text-2xl uppercase tracking-widest leading-none text-amber">{t.core.auth.registerTitle}</h1>
-          <p className="mt-1 font-mono text-xs uppercase tracking-widest text-dim">{t.core.auth.registerSubtitle}</p>
+          <p className="mt-1 text-base leading-snug text-zinc-300">{t.core.auth.registerSubtitle}</p>
         </div>
-        <Badge variant="dim" size="sm" className="ml-auto hidden sm:inline-flex font-mono">NEW OPS</Badge>
       </div>
       <div className="hazard-tape my-4 opacity-60" aria-hidden />
 
@@ -69,29 +66,21 @@ export function RegisterForm({
           <ExclamationTriangleIcon className="mx-auto size-6 text-danger" aria-hidden />
           <p className="mt-2 font-display uppercase tracking-widest text-danger">{t.core.auth.registrationClosed}</p>
           <p className="mt-1 text-sm text-zinc-400">{t.core.errors.authRegistrationDisabled}</p>
-          <p className="mt-1 font-mono text-xs text-zinc-500">{t.core.auth.registrationClosedHint}</p>
-          <div className="mt-3 inline-flex items-center gap-1.5 border border-dim/30 bg-raised px-2 py-1 font-mono text-xs text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-            <LinkIcon className="size-3.5" aria-hidden /> Invite required
-          </div>
+          <p className="mt-1 text-base text-zinc-300">{t.core.auth.registrationClosedHint}</p>
         </div>
       ) : (
         <form action={formAction} className="flex flex-col gap-4">
           {invite && <input type="hidden" name="invite" value={invite} />}
           {invite && (
-            <div className="flex gap-2 border border-military/30 bg-military/10 p-2.5 text-xs text-military [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-              <CheckCircleIcon className="size-4 shrink-0" aria-hidden />
-              <div>
-                <span className="font-display uppercase tracking-widest">{t.core.auth.inviteBadge}</span>
-                <span className="ml-2 font-mono text-military/80">{t.core.auth.inviteHint}</span>
-              </div>
-            </div>
+            <p className="border-l-2 border-amber pl-3 text-base text-zinc-300">{t.core.auth.inviteHint}</p>
           )}
 
           <Field label={t.core.auth.email}>
             <div className="relative">
               <EnvelopeIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-dim" aria-hidden />
-              <Input name="email" type="email" required autoComplete="email" placeholder="you@gg.run" className="!pl-9" />
+              <Input name="email" type="email" required autoComplete="email" aria-describedby="public-username" placeholder="you@gg.run" className="!pl-9" />
             </div>
+            <p id="public-username" className="mt-1 text-sm leading-snug text-zinc-300">{t.core.auth.usernameHint}</p>
           </Field>
           <Field label={t.core.auth.displayName}>
             <div className="relative">
@@ -121,8 +110,8 @@ export function RegisterForm({
                 {showPassword ? <EyeSlashIcon className="size-4" /> : <EyeIcon className="size-4" />}
               </button>
             </div>
-            <p className="mt-1 flex items-center gap-1 font-mono text-[11px] text-zinc-500">
-              <ShieldCheckIcon className="size-3" aria-hidden /> {t.core.auth.secureNote}
+            <p className="mt-1 flex items-center gap-1 text-sm text-dim">
+              <ShieldCheckIcon className="size-4 shrink-0" aria-hidden /> {t.core.auth.secureNote}
             </p>
           </Field>
 
@@ -165,10 +154,6 @@ export function RegisterForm({
             )}
           </button>
 
-          <p className="flex items-center justify-center gap-1.5 font-mono text-[11px] uppercase tracking-widest text-dim">
-            <span className="size-1 bg-military [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]" aria-hidden />
-            {t.core.auth.secureNote}
-          </p>
         </form>
       )}
 

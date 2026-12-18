@@ -1,5 +1,9 @@
 "use client";
 
+import Link from "next/link";
+import type { CellType } from "@/lib/engine";
+import { PlayerTime } from "@/components/ui/PlayerTime";
+import { format } from "@/lib/i18n/format";
 import { useState } from "react";
 import { PhotoIcon, BookOpenIcon } from "@heroicons/react/24/outline";
 import { StarIcon as StarSolid } from "@heroicons/react/24/solid";
@@ -23,11 +27,10 @@ const historyItem: Variants = {
 
 export interface HistoryRoll {
   id: string;
-  status: string;
+  status: "rolled" | "in_progress" | "passed" | "dropped" | "rerolled";
   /** ISO for the dateTime attribute. */
   rolledAt: string;
-  /** Pre-formatted display label, e.g. “03.03.24, 14:05 → 15:20”. */
-  timeLabel: string;
+  resolvedAt?: string;
   game: GameSummary | null;
   rating: number | null;
   notes: string | null;
@@ -36,10 +39,45 @@ export interface HistoryRoll {
   conditions?: readonly RollConditionItem[];
 }
 
-export function GamesHistory({ rolls }: { rolls: HistoryRoll[] }) {
+export type HistoryMove = {
+  id: string;
+  gameRollId: string | null;
+  createdAt: string;
+  from: number;
+  to: number;
+  dice: number[];
+  cell: CellType | null;
+};
+
+function MoveLine({ move, boardPath }: { move: HistoryMove; boardPath: string }) {
+  const { t } = useI18n();
+  return (
+    <Link href={`${boardPath}?cell=${move.to}#adventure-map`}
+      className="inline-flex min-h-11 flex-wrap items-center gap-2 text-sm text-amber hover:underline">
+      {move.dice.length > 0 && <span className="text-zinc-300">{t.profile.diceLabel} · {move.dice.join(" + ")}</span>}
+      <span>{format(t.profile.memory.move, { from: move.from, to: move.to })}</span>
+      {move.cell && <span className="text-dim">{t.core.cellTypes[move.cell]}</span>}
+    </Link>
+  );
+}
+
+export function GamesHistory({ rolls, moves = [], boardPath = "/board" }: {
+  rolls: HistoryRoll[];
+  moves?: HistoryMove[];
+  boardPath?: string;
+}) {
   const { t } = useI18n();
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const current = rolls.find((r) => r.id === detailsId) ?? null;
+
+  // Draws and moves are paged separately. Rerolls have no move and a
+  // relocation may have no draw. Only the server's roll id ties them together.
+  const rollIds = new Set(rolls.map((roll) => roll.id));
+  const history = [
+    ...rolls.map((roll) => ({ roll, at: roll.resolvedAt ?? roll.rolledAt, moves: moves.filter((m) => m.gameRollId === roll.id) })),
+    ...moves.filter((m) => !m.gameRollId || !rollIds.has(m.gameRollId))
+      .map((move) => ({ roll: null, at: move.createdAt, moves: [move] })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 
   const statusTone = (s: string) =>
     s === "passed"
@@ -60,14 +98,19 @@ export function GamesHistory({ rolls }: { rolls: HistoryRoll[] }) {
           viewport={{ once: true, margin: "-40px" }}
           className="flex flex-col gap-3"
         >
-          {rolls.map((roll) => (
+          {history.map(({ roll, at, moves: steps }) => !roll ? (
+            <motion.li key={steps[0]!.id} variants={historyItem} className="hud-card flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+              <MoveLine move={steps[0]!} boardPath={boardPath} />
+              <PlayerTime at={at} className="font-mono text-xs text-dim" />
+            </motion.li>
+          ) : (
             <motion.li
               key={roll.id}
               variants={historyItem}
               layout
               className="hud-card group min-h-[96px] p-4 transition-all hover:border-amber/30 hover:brightness-[1.02]"
             >
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <span className="flex min-w-0 items-center gap-3">
                   {roll.game?.coverUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -90,7 +133,7 @@ export function GamesHistory({ rolls }: { rolls: HistoryRoll[] }) {
                 <span
                   className={`shrink-0 border px-2 py-1 font-mono text-[10px] uppercase tracking-widest [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)] ${statusTone(roll.status)}`}
                 >
-                  {roll.status}
+                  {roll.status === "rerolled" ? t.profile.route.rerolled : t.profile.rollStats[roll.status]}
                 </span>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -106,6 +149,7 @@ export function GamesHistory({ rolls }: { rolls: HistoryRoll[] }) {
                   </span>
                 ) : null}
               </div>
+              {steps.map((move) => <div key={move.id}><MoveLine move={move} boardPath={boardPath} /></div>)}
               {roll.conditions ? <RollConditions conditions={roll.conditions} compact /> : null}
               {roll.notes ? (
                 <p className="mt-3 line-clamp-3 border-l-2 border-amber/25 pl-3 text-sm leading-relaxed text-zinc-300">
@@ -113,12 +157,7 @@ export function GamesHistory({ rolls }: { rolls: HistoryRoll[] }) {
                 </p>
               ) : null}
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <time
-                  dateTime={roll.rolledAt}
-                  className="font-mono text-[11px] tracking-wide text-dim"
-                >
-                  {roll.timeLabel}
-                </time>
+                <PlayerTime at={roll.rolledAt} until={roll.resolvedAt} className="font-mono text-xs text-dim" />
                 {roll.game && (
                   <button
                     type="button"

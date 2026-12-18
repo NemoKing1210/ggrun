@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useCallback, useContext, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   ArrowPathIcon,
   ArrowRightIcon,
@@ -13,7 +14,6 @@ import {
   WrenchScrewdriverIcon,
   XCircleIcon,
 } from "@heroicons/react/24/outline";
-import { StarIcon as StarSolid } from "@heroicons/react/24/solid";
 
 import styles from "./GameStage.module.css";
 import { Switch } from "@/components/ui/Switch";
@@ -28,6 +28,7 @@ import { CellTypeIcon } from "@/components/board/CellTypeIcon";
 import { BypassPreview } from "@/components/board/field/BypassPreview";
 import { TurnFeedbackContext, useTurnFeedbackAction } from "./turn-feedback";
 import { AcceptedDifficulty, DifficultyOffer } from "./DifficultyChallenge";
+import { JudgeFeedback, RollReport, type RejectedCompletion, type ReportOutcome, type ReportRules } from "./RollReport";
 import { GameCompany } from "./GameCompany";
 import type { GamePeer } from "@/lib/modules/player/repository/game-tips";
 import { InlineGameCarousel, GameRollReveal } from "@/components/dashboard/GameRollCarousel";
@@ -90,6 +91,10 @@ interface RollCardProps {
   openRoll: OpenRollView | null;
   pendingReroll: PendingRerollView | null;
   pendingCompletion: PendingCompletionView | null;
+  rejectedCompletion?: RejectedCompletion | null;
+  reportRules?: ReportRules;
+  completionGuideHref?: string;
+  rerollBudget?: { limit: number; used: number };
   rerollAvailability: "allowed" | "disabled" | "spent";
   /**
    * Whether a reroll waits for a judge (`rerolls.requireApproval`). Decides what
@@ -234,6 +239,10 @@ export default function RollCard({
   openRoll,
   pendingReroll,
   pendingCompletion,
+  rejectedCompletion,
+  reportRules,
+  completionGuideHref,
+  rerollBudget,
   rerollAvailability,
   rerollNeedsApproval,
   rerollApproved: approved,
@@ -254,9 +263,7 @@ export default function RollCard({
   const challenge = d.difficultyChallenge;
   // Keep the accepted roll locked while the server refresh is in flight.
   const [acceptedRoll, setAcceptedRoll] = useState<string>();
-  const [confirmedRoll, setConfirmedRoll] = useState<string>();
   const accepted = !!openRoll && (difficultyChallenge === "accepted" || acceptedRoll === openRoll.id);
-  const confirmed = accepted && confirmedRoll === openRoll.id;
   const [rollState, rollFormAction, rollPending] = useActionState(rollAction, initialState);
   const resolveWithFeedback = useTurnFeedbackAction(resolveAction);
   const { confirmedTurnId, goal } = useContext(TurnFeedbackContext) ?? {};
@@ -270,12 +277,16 @@ export default function RollCard({
   // A technical request always waits for a judge, even when normal rerolls are instant.
   const [requestState, requestTechnical, requestPending] = useActionState(resolveAction, initialState);
   const [technicalReason, setTechnicalReason] = useState("");
+  const [rerollReason, setRerollReason] = useState("");
   useActionToast(rollState);
-  useActionToast(resolveState);
-  useActionToast(rerollState);
-  const [modal, setModal] = useState<"drop" | "pass" | "reroll" | "technical" | "details" | null>(null);
+  const [modal, setModal] = useState<"report" | "reroll" | "technical" | "details" | null>(null);
   // Modal keeps its children through the exit animation, even on a quick reopen.
-  const [passDialog, setPassDialog] = useState(0);
+  const [report, setReport] = useState<{ rollId: string; outcome: ReportOutcome; key: number }>({ rollId: "", outcome: "passed", key: 0 });
+  function openReport(outcome: ReportOutcome) {
+    if (!openRoll) return;
+    setReport((current) => ({ rollId: openRoll.id, outcome, key: current.key + 1 }));
+    setModal("report");
+  }
   const [now, setNow] = useState<number | null>(null);
 
   const [carouselPhase, setCarouselPhase] = useState<CarouselPhase>("idle");
@@ -425,13 +436,19 @@ export default function RollCard({
   }, [requestPending, requestState.error]);
 
   const busy = rollPending || resolvePending || rerollPending || requestPending;
-  const error = openRoll ? resolveState.error : rollState.error;
+  const error = !openRoll && rollState.error;
   const showPendingBanner = !!pendingReroll && !!openRoll;
   const showCompletionPending = !!pendingCompletion && !!openRoll;
   const showReacting = reacting && !!openRoll;
   const showCarousel = carouselPhase === "spinning" || carouselPhase === "decelerating";
   const locked = busy || showPendingBanner || showCompletionPending || showReacting;
   const game = openRoll?.game;
+  const rejected = openRoll && rejectedCompletion?.gameRollId === openRoll.id &&
+    !showCompletionPending && !showPendingBanner && !showReacting && !showCarousel ? rejectedCompletion : null;
+  const reportTitle = report.outcome === "passed" ? d.passModalTitle : d.dropModalTitle;
+  const remaining = rerollBudget && Math.max(0, rerollBudget.limit - rerollBudget.used);
+  const rerollRemaining = rerollBudget && format(d.rerollRemaining, { left: remaining!, limit: rerollBudget.limit });
+  const rerollDialogTitle = freeSwap ? technical.confirm : rerollIsInstant ? d.rerollModalTitleNow : d.rerollModalTitle;
   const showIdle = !openRoll && carouselPhase === "idle";
   const canRequestTechnical = !!openRoll && technicalReplacements && !approved &&
     !showPendingBanner && !showCompletionPending && !showReacting && !showCarousel;
@@ -448,7 +465,7 @@ export default function RollCard({
       className={`hud-btn inline-flex min-h-11 items-center justify-center gap-1.5 ${rerollApproved ? "hud-btn-primary" : ""}`}
       disabled={locked || rerollLocked}
       title={rerollTitle}
-      onClick={() => setModal("reroll")}
+      onClick={() => { setRerollReason(""); setModal("reroll"); }}
     >
       <ArrowPathIcon className="size-4 shrink-0" aria-hidden />
       {rerollLabel}
@@ -474,6 +491,13 @@ export default function RollCard({
       </div>
 
       <div className="p-3 sm:p-4">
+        {rejected && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-l-2 border-amber bg-amber/5 p-3">
+            <JudgeFeedback rejected={rejected} />
+            <button type="button" className="hud-btn hud-btn-primary min-h-11" disabled={busy}
+              onClick={() => openReport(rejected.outcome)}>{d.report.fix}</button>
+          </div>
+        )}
         {showPendingBanner ? (
           <div className="mb-4 border border-amber/50 bg-amber/10 p-3 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
             <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-amber">
@@ -510,7 +534,7 @@ export default function RollCard({
               <ClockIcon className="size-3.5" aria-hidden />
               {now ? format(d.timeAgo, { time: formatDuration(now - new Date(pendingCompletion!.requestedAt).getTime()) }) : ""}
             </p>
-            <p className="mt-1 font-mono text-[11px] leading-snug text-dim">{d.awaitingReview}</p>
+            <p className="mt-1 text-base leading-snug text-zinc-300">{d.awaitingReview}</p>
           </div>
         ) : null}
 
@@ -545,6 +569,12 @@ export default function RollCard({
             <>
               <GameRollReveal key={openRoll.id} game={game} fresh={carouselPhase === "revealed"}>
                 <RollConditions conditions={conditions} />
+                {completionGuideHref && !conditions.length && !showCompletionPending && !showReacting && (
+                  <p className="mb-2 text-base leading-snug text-zinc-300">
+                    {d.report.noEnding}{" "}
+                    <Link href={completionGuideHref} className="text-amber underline underline-offset-2">{t.core.nav.rules}</Link>
+                  </p>
+                )}
                 <div className={styles.metadata}>
                   <GameMetaBadges game={game} />
                   <GameCategoryChips genres={game.genres} tags={game.tags} limit={2} className="mt-2" />
@@ -560,18 +590,19 @@ export default function RollCard({
                 <button type="button" className="hud-btn hud-btn-primary" onClick={() => setModal("details")}>
                   <BookOpenIcon aria-hidden />{t.core.gameInfo.details}
                 </button>
-                <button type="button" className="hud-btn" disabled={locked} onClick={() => {
-                  setPassDialog((n) => n + 1);
-                  setConfirmedRoll(undefined);
-                  setModal("pass");
-                }}>
+                <button type="button" className="hud-btn" disabled={locked} onClick={() => openReport("passed")}>
                   <CheckCircleIcon className="text-emerald-400" aria-hidden />{d.passedButton}
                 </button>
-                <button type="button" className="hud-btn" disabled={locked} onClick={() => setModal("drop")}>
+                <button type="button" className="hud-btn" disabled={locked} onClick={() => openReport("dropped")}>
                   <XCircleIcon className="text-red-400" aria-hidden />{d.dropButton}
                 </button>
                 {rerollButton}
               </div>
+              {!locked && !technicalDisabled && !freeSwap && (rerollLocked || rerollRemaining) && (
+                <p className="mt-2 text-base leading-snug text-zinc-300">
+                  {rerollLocked ? rerollTitle : rerollRemaining}
+                </p>
+              )}
               <GameCompany key={`company-${openRoll.id}`} title={game.title} peers={peers} />
             </>
           ) : (
@@ -582,7 +613,7 @@ export default function RollCard({
               {!canRequestTechnical && !freeSwap && !pendingReroll?.technical && <p className="mt-2 text-base">{d.missingCatalogHint}</p>}
               <div className="mt-3 flex flex-wrap gap-2">
                 {freeSwap && rerollButton}
-                <button type="button" className="hud-btn hud-btn-danger min-h-11" disabled={locked} onClick={() => setModal("drop")}>{d.resetRoll}</button>
+                <button type="button" className="hud-btn hud-btn-danger min-h-11" disabled={locked} onClick={() => openReport("dropped")}>{d.resetRoll}</button>
               </div>
             </div>
           )
@@ -618,7 +649,7 @@ export default function RollCard({
               <XCircleIcon className="size-4" aria-hidden /> {d.errorLabel}
             </div>
             <p className="mt-1 text-sm text-danger">{error}</p>
-            <DebugError debug={openRoll ? resolveState.debug : rollState.debug} title="game" />
+            <DebugError debug={rollState.debug} title="game" />
           </div>
         ) : null}
 
@@ -653,70 +684,17 @@ export default function RollCard({
         )}
       </div>
 
-      <Modal open={modal === "drop" && !!openRoll} onClose={() => setModal(null)}>
-        <ModalHeader title={d.dropModalTitle} subtitle={openRoll?.game?.title ?? null} />
-        {accepted && <AcceptedDifficulty />}
-        <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>
-        <form action={resolveFormAction} className="mt-4 flex flex-col gap-3">
-          <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
-          <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
-          <input type="hidden" name="outcome" value="dropped" />
-          <label className="text-sm">
-            <span className="font-mono text-xs uppercase tracking-widest text-dim">{d.dropReasonLabel} *</span>
-            <textarea name="reason" required minLength={5} rows={3} placeholder={d.dropReasonPlaceholder} className="mt-1" disabled={resolvePending} />
-          </label>
-          <div className="flex gap-2 pt-2">
-            <button type="submit" className="hud-btn hud-btn-danger inline-flex items-center gap-1.5" disabled={resolvePending}>
-              <XCircleIcon className="size-4" aria-hidden /> {d.dropButton}
-            </button>
-            <button type="button" className="hud-btn" onClick={() => setModal(null)} disabled={resolvePending}>
-              {d.cancel}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal open={modal === "pass" && !!openRoll} onClose={() => setModal(null)}>
-        <ModalHeader title={d.passModalTitle} subtitle={openRoll?.game?.title ?? null} />
-        <RollConditions conditions={conditions} />
-        {accepted && <AcceptedDifficulty />}
-        <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>
-        <form action={resolveFormAction} className="mt-4 flex flex-col gap-3"
-          onSubmit={(event) => { if (accepted && !confirmed) event.preventDefault(); }}>
-          <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
-          <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
-          <input type="hidden" name="outcome" value="passed" />
-          {accepted && (
-            <div className="space-y-2">
-              <Switch checked={confirmed} disabled={resolvePending} label={challenge.attest}
-                onChange={(checked) => setConfirmedRoll(checked ? openRoll.id : undefined)} />
-              {confirmed && <input type="hidden" name="difficultyConfirmed" value="1" />}
-              <p className="text-base leading-snug text-zinc-300">{challenge.evidence}</p>
-            </div>
-          )}
-          {modal === "pass" && (stopTarget !== null || bypass || fork) && (
-            <PassPlan key={`${passDialog}-${openRoll?.id}-${stopTarget}-${bypass?.key}-${fork?.start}`}
+      <Modal open={modal === "report" && report.rollId === openRoll?.id && !showCompletionPending && !showPendingBanner && !showReacting}
+        labelledBy={reportTitle} onClose={() => { if (!resolvePending) setModal(null); }}>
+        <ModalHeader title={reportTitle} subtitle={game?.title} />
+        <RollReport key={report.key} action={resolveFormAction} pending={resolvePending} error={resolveState.error}
+          rollId={report.rollId} seasonPlayerId={seasonPlayerId} outcome={report.outcome} rejected={rejected}
+          rules={reportRules} conditions={conditions} accepted={accepted} onCancel={() => setModal(null)}>
+          {report.outcome === "passed" && (stopTarget !== null || bypass || fork) && (
+            <PassPlan key={`${stopTarget}-${bypass?.key}-${fork?.start}`}
               target={stopTarget} bypass={bypass} fork={fork} pending={resolvePending} />
           )}
-          <label className="text-sm">
-            <span className="font-mono text-xs uppercase tracking-widest text-dim">{d.passCommentLabel}</span>
-            <textarea name="comment" rows={3} placeholder={d.passCommentPlaceholder} className="mt-1" disabled={resolvePending} />
-          </label>
-          <label className="text-sm">
-            <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-widest text-dim">
-              <StarSolid className="size-3.5 text-amber" aria-hidden /> {d.ratingLabel}
-            </span>
-            <input name="rating" type="number" min={1} max={10} step={1} placeholder={d.ratingPlaceholder} className="mt-1" disabled={resolvePending} />
-          </label>
-          <div className="flex gap-2 pt-2">
-            <button type="submit" className="hud-btn hud-btn-primary inline-flex items-center gap-1.5" disabled={resolvePending || (accepted && !confirmed)}>
-              <CheckCircleIcon className="size-4" aria-hidden /> {d.submit}
-            </button>
-            <button type="button" className="hud-btn" onClick={() => setModal(null)} disabled={resolvePending}>
-              {d.cancel}
-            </button>
-          </div>
-        </form>
+        </RollReport>
       </Modal>
 
       <Modal open={modal === "technical" && canRequestTechnical} onClose={() => { if (!requestPending) setModal(null); }}>
@@ -747,29 +725,40 @@ export default function RollCard({
         </form>
       </Modal>
 
-      <Modal open={modal === "reroll" && !!openRoll && !rerollLocked} onClose={() => setModal(null)}>
-        <ModalHeader title={freeSwap ? technical.confirm : rerollIsInstant ? d.rerollModalTitleNow : d.rerollModalTitle} subtitle={openRoll?.game?.title ?? null} />
-        {!rerollIsInstant && <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>}
+      <Modal open={modal === "reroll" && !!openRoll && !rerollLocked} labelledBy={rerollDialogTitle}
+        onClose={() => { if (!rerollPending) setModal(null); }}>
+        <ModalHeader title={rerollDialogTitle} subtitle={game?.title} />
         <form action={rerollFormAction} className="mt-4 flex flex-col gap-3">
           <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
           <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
           <input type="hidden" name="outcome" value="rerolled" />
-          {/* An approved reroll was argued for already; the request carries the reason. */}
-          {rerollApproved ? null : (
-            <label className="text-sm">
-              <span className="font-mono text-xs uppercase tracking-widest text-dim">{d.rerollReasonLabel} *</span>
-              <textarea name="reason" required minLength={5} rows={3} placeholder={d.rerollReasonPlaceholder} className="mt-1" disabled={rerollPending} />
-            </label>
-          )}
-          <p className="border border-dim/20 bg-background/40 px-2 py-2 font-mono text-xs leading-relaxed text-dim [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
+          <p className="text-base leading-snug text-zinc-300">
             {freeSwap ? technical.cost : rerollApproved ? d.rerollConfirmApproved : rerollNeedsApproval ? d.rerollConfirm : d.rerollConfirmInstant}
           </p>
-          {rerollState.error ? <p className="text-sm text-danger">{rerollState.error}</p> : null}
-          <div className="flex gap-2 pt-2">
-            <button type="submit" className="hud-btn inline-flex items-center gap-1.5" disabled={rerollPending}>
-              <ArrowPathIcon className="size-4" aria-hidden /> {freeSwap ? technical.replace : d.submit}
+          {!freeSwap && remaining !== undefined && (
+            <div className="border-l-2 border-amber bg-background/40 px-3 py-2 text-base leading-snug">
+              <p>{rerollRemaining}</p>
+              <p className="text-amber">{format(d.rerollAfter, { left: Math.max(0, remaining - 1) })}</p>
+            </div>
+          )}
+          {!rerollIsInstant && (
+            <>
+              <label className="text-base">
+                {d.rerollReasonLabel}
+                <Textarea name="reason" required minLength={5} rows={3} placeholder={d.rerollReasonPlaceholder}
+                  className="mt-1" value={rerollReason} onChange={(event) => setRerollReason(event.target.value)} disabled={rerollPending} />
+              </label>
+              <p className="text-base leading-snug text-zinc-300">{d.publicNote}</p>
+            </>
+          )}
+          {rerollState.error && <p role="alert" className="text-base text-red-300">{rerollState.error}</p>}
+          <div className="flex flex-wrap gap-2 pt-2">
+            <button type="submit" className="hud-btn hud-btn-primary inline-flex min-h-11 items-center gap-1.5"
+              disabled={rerollPending || (!rerollIsInstant && rerollReason.trim().length < 5)}>
+              <ArrowPathIcon className="size-4 shrink-0" aria-hidden />
+              {rerollPending ? t.core.common.working : freeSwap ? technical.replace : rerollIsInstant ? d.rerollNow : d.report.send}
             </button>
-            <button type="button" className="hud-btn" onClick={() => setModal(null)} disabled={rerollPending}>
+            <button type="button" className="hud-btn min-h-11" onClick={() => setModal(null)} disabled={rerollPending}>
               {d.cancel}
             </button>
           </div>

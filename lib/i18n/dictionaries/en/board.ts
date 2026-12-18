@@ -134,6 +134,8 @@ export const board = {
     overview: "More cells",
     large: "Larger cells",
     watching: "Following {name}",
+    findMe: "Find me",
+    firstVisit: "Select a cell to see its effect. Use the flag to mark a personal goal.",
     mapTitle: "Season board · Total cells {n}",
     loopTo: "Back to #{n}",
     guide: "Select a cell for its rule or mark it as a private goal. The highlighted route counts spaces in order. Only landing on a cell triggers its rule. Dotted purple lines mark teleports. Choose a runner to follow their moves and see their game. The dice preview uses the base rules and current balance.",

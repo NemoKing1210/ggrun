@@ -17,6 +17,7 @@ import { StarIcon as StarSolid } from "@heroicons/react/24/solid";
 import { GameDetailsModal, toGameDetails } from "@/components/game/GameDetailsModal";
 import { GameMetaBadges } from "@/components/game/GameMetaBadges";
 import { EmptyState } from "@/components/ui/page-header";
+import { usePlayerTimeZone } from "@/lib/shared/ui/use-player-time-zone";
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import type { GameSummary } from "@/components/dashboard/RollCard";
@@ -68,14 +69,15 @@ export function PlayerGames({ games }: { games: PlayerGameRow[] }) {
   const [sort, setSort] = useState<SortOption>("newest");
   const [detailsId, setDetailsId] = useState<string | null>(null);
 
+  const timeZone = usePlayerTimeZone();
   const dateFmt = useMemo(
     () =>
       new Intl.DateTimeFormat(locale === "en" ? "en-US" : locale === "uk" ? "uk-UA" : "ru-RU", {
         day: "numeric",
         month: "short",
-        year: "numeric",
+        year: "numeric", timeZone,
       }),
-    [locale],
+    [locale, timeZone],
   );
 
   const filtered = useMemo(() => {

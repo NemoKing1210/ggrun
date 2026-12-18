@@ -13,6 +13,8 @@ export const seasons = {
     rules: "Правила",
   },
   overview: {
+    mainBoard: "Основное поле",
+    moreCells: "Ещё {count}",
     seasonInfoTitle: "О сезоне",
     statsTitle: "Статистика",
     topPlayersTitle: "Лидеры",
@@ -33,7 +35,7 @@ export const seasons = {
     backToArchive: "Все сезоны",
     currentBadge: "Текущий",
   },
-  archiveKicker: "{count} сезонов",
+  archiveKicker: "Сезонов · {count}",
   statsBar: {
     total: "Всего сезонов",
     active: "Активные",
@@ -61,10 +63,10 @@ export const seasons = {
     archived: "Архив",
   },
   card: {
-    participants: "{count} игроков",
+    participants: "Игроков · {count}",
     duration: "Длительность",
-    cells: "{count} клеток",
-    moves: "{count} ходов",
+    cells: "Клеток",
+    moves: "Ходов · {count}",
     topPlayer: "Лидер",
     noLeader: "—",
     viewSeason: "Открыть сезон",

@@ -190,7 +190,7 @@ export function SeasonsArchiveClient({
                 <div className="border border-dim/20 bg-raised p-2 text-center [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
                   <div className="ammo-counter text-lg leading-none">{spotlight.stats.cells}</div>
                   <div className="font-mono text-[10px] uppercase tracking-widest text-dim">
-                    {t.seasons.card.cells.replace("{count}", "").trim()}
+                    {t.seasons.card.cells}
                   </div>
                 </div>
                 <div className="border border-dim/20 bg-raised p-2 text-center [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
@@ -281,7 +281,7 @@ export function SeasonsArchiveClient({
                       )}
                     </div>
                     <span className="font-mono text-xs text-dim">
-                      {spotlight.stats.participants} {t.seasons.overview.statPlayers}
+                      {format(t.seasons.card.participants, { count: spotlight.stats.participants })}
                     </span>
                   </div>
                 )}
@@ -345,7 +345,7 @@ export function SeasonsArchiveClient({
             {filtered.length} / {total}
           </span>
           <Badge variant="dim" size="sm" className="hidden sm:inline-flex">
-            {t.seasons.archiveKicker.replace("{count}", String(total))}
+            {format(t.seasons.archiveKicker, { count: total })}
           </Badge>
         </div>
       </div>

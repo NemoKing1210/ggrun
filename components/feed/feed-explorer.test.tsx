@@ -65,6 +65,9 @@ const fetchMock = vi.fn();
 
 function renderExplorer(over: {
   seasonId?: string;
+  status?: "active" | "archived";
+  viewerPlayerId?: string;
+  initialMine?: boolean;
   initialRows?: SerializedFeedRow[];
   initialFilter?: "all" | "passed" | "moved";
 } = {}) {
@@ -72,6 +75,10 @@ function renderExplorer(over: {
     <I18nProvider locale="en" t={t}>
       <FeedExplorer
         seasonId={over.seasonId ?? "s1"}
+        seasonSlug="autumn"
+        status={over.status}
+        viewerPlayerId={over.viewerPlayerId}
+        initialMine={over.initialMine}
         initialRows={over.initialRows ?? [row()]}
         initialFilter={over.initialFilter ?? "all"}
       />
@@ -91,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
@@ -136,6 +144,49 @@ describe("FeedExplorer first paint", () => {
 });
 
 describe("FeedExplorer filter switching", () => {
+  it("applies My events to any category, keeps links shareable, then clears both filters", async () => {
+    window.history.replaceState(null, "", "/seasons/autumn/feed?filter=moved&mine=1");
+    const mine = row({ id: "my", seasonPlayerId: "sp1", eventType: "moved", payload: { from: 4, to: 7 } });
+    const other = row({ id: "other", seasonPlayerId: "sp2", eventType: "moved", payload: { from: 2, to: 5 } });
+    const initialRows = [mine, other, row({ id: "draw", seasonPlayerId: "sp1" })];
+    fetchMock.mockImplementation(() => jsonResponse(initialRows));
+    renderExplorer({
+      initialRows, viewerPlayerId: "sp1", initialMine: true, initialFilter: "moved", status: "archived",
+    });
+    expect(screen.getByRole("button", { name: t.feed.mine }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Show cell 7 on the map" }).getAttribute("href"))
+      .toBe("/seasons/autumn/board?cell=7#adventure-map");
+    expect(screen.getByText("@ada").closest("a")?.getAttribute("href")).toBe("/players/ada?run=autumn#season-memory");
+    expect(screen.queryByText(t.feed.live)).toBeNull();
+    expect(screen.queryByText(t.feed.offline)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t.feed.filters.all }));
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2));
+    expect(window.location.search).toBe("?mine=1");
+    fireEvent.click(screen.getByRole("button", { name: `${t.feed.clearFilter} ×` }));
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(3));
+    expect(window.location.pathname).toBe("/seasons/autumn/feed");
+    expect(window.location.search).toBe("");
+  });
+
+  it("keeps all public events visible to visitors even on a personal bookmark", () => {
+    renderExplorer({ initialMine: true });
+    expect(screen.queryByRole("button", { name: t.feed.mine })).toBeNull();
+    expect(screen.getByText(/rolled a game: “Doom”/)).toBeTruthy();
+  });
+
+  it("includes public item uses targeting the viewer and transfers from their inventory", async () => {
+    renderExplorer({ viewerPlayerId: "sp1", initialRows: [
+      row({ id: "use", eventType: "item_used", payload: { targetSeasonPlayerId: "sp1" } }),
+      row({ id: "theft", eventType: "item_moved", payload: { fromSeasonPlayerId: "sp1" } }),
+      row({ id: "unrelated", eventType: "item_moved", payload: { fromSeasonPlayerId: "sp2" } }),
+    ] });
+    fireEvent.click(screen.getByRole("button", { name: t.feed.mine }));
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2));
+    expect(screen.getAllByRole("listitem").map((element) => element.dataset.eventType))
+      .toEqual(["item_used", "item_moved"]);
+  });
+
   it("fetches the chosen filter from the API and renders its rows", async () => {
     fetchMock.mockImplementation(() =>
       jsonResponse([row({ id: "p1", eventType: "game_passed", payload: { title: "Halo" } })]),
@@ -179,6 +230,19 @@ describe("FeedExplorer filter switching", () => {
 });
 
 describe("FeedExplorer live socket layer", () => {
+  it("never inserts another player's live draw into My events", async () => {
+    renderExplorer({ viewerPlayerId: "sp1", initialMine: true, initialRows: [row({ seasonPlayerId: "sp1" })] });
+    await act(async () => {
+      const handle = realtime.events.filter((e) => e.event === "board:event").at(-1)?.handler;
+      handle?.(row({ seasonPlayerId: "sp2", payload: { title: "Not mine" } }));
+      handle?.(row({ seasonId: "other", seasonPlayerId: "sp1", payload: { title: "Another season" } }));
+      handle?.(row({ seasonPlayerId: "sp1", payload: { title: "Mine" } }));
+    });
+    await waitFor(() => expect(screen.getByText(/“Mine”/)).toBeTruthy());
+    expect(screen.queryByText(/“Not mine”/)).toBeNull();
+    expect(screen.queryByText(/“Another season”/)).toBeNull();
+  });
+
   it("subscribes to board events for the season room", () => {
     renderExplorer({ seasonId: "season-9" });
     expect(realtime.events.some((e) => e.room === seasonRoom("season-9") && e.event === "board:event")).toBe(
@@ -202,7 +266,7 @@ describe("FeedExplorer live socket layer", () => {
     await act(async () => {
       realtime.events.filter((e) => e.event === "board:event").at(-1)?.handler(payload);
     });
-    await waitFor(() => expect(screen.getByText("“Live Game”")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/“Live Game”/)).toBeTruthy());
   });
 
   it("refetches after a reconnect", async () => {

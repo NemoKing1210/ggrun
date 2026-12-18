@@ -48,6 +48,7 @@ function mount(
   withInventory = false,
   milestones?: { positions: number[]; reached: number[] },
   lighthouse?: LighthouseProgress,
+  memoryHref?: string,
 ) {
   return render(
     <I18nProvider locale="en" t={t}>
@@ -55,6 +56,7 @@ function mount(
         userId="u" seasonId="s" seasonSlug="run" entries={{}} loop={false} theme="fantasy" cells={cells}
         milestones={milestones}
         lighthouse={lighthouse}
+        turnState={{ latestMove: move.id, hasGame: false, balance: 4, wheelReady: false, memoryHref }}
         cellSettings={{ size: 2, loop: false, perCellGenre: true, wheels: true, challenges: false }}
         roster={[{ seasonPlayerId: "p", username: "ada", position: 0 }, { seasonPlayerId: "q", username: "eve", position: 1, canInspectInventory: withInventory }]}
         player={{ seasonPlayerId: "p", username: "ada", position: 0 }}
@@ -167,6 +169,18 @@ describe("dashboard movement and private rewards", () => {
     fireEvent.click(screen.getByRole("button", { name: t.board.adventure.skip }));
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("#1");
+    expect(screen.getByText(format(t.profile.memory.move, { from: 0, to: 1 }))).toBeTruthy();
+    expect(screen.getByRole("link", { name: t.profile.route.nextGame }).getAttribute("href")).toBe("#hq-current-game");
+  });
+
+  it("links directly to the finished run instead of offering another game", async () => {
+    const href = "/players/ada?run=run#season-memory";
+    mount({ journey: move }, false, undefined, undefined, href);
+    await act(async () => { fireEvent.click(screen.getByText("Submit")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    fireEvent.click(screen.getByRole("button", { name: t.board.adventure.skip }));
+    expect(screen.getByRole("link", { name: t.core.dashboard.seasonMemory }).getAttribute("href")).toBe(href);
+    expect(screen.queryByRole("link", { name: t.profile.route.nextGame })).toBeNull();
   });
 
   it("keeps an unconfirmed result at the last known cell and ignores other participants", async () => {

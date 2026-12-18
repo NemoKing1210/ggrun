@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion, useMotionValue, animate, type AnimationPlaybackControls } from "framer-motion";
 import { BoltIcon, SparklesIcon } from "@heroicons/react/24/outline";
 import { useI18n } from "@/lib/i18n/client";
-import { format } from "@/lib/i18n/format";
 
 import styles from "./GameStage.module.css";
 
@@ -140,7 +139,7 @@ export function InlineGameCarousel({
         </span>
         <span className="flex items-center gap-1 font-mono text-[10px] tracking-widest text-dim">
           <span className="size-1.5 bg-amber animate-pulse [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]" aria-hidden />
-          {format(d.previewCount, { n: Math.min(games.length, pool.length) })}
+          {d.catalogPreview}
         </span>
       </div>
 
@@ -160,7 +159,7 @@ export function InlineGameCarousel({
         <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-[#121210] via-[#121210]/70 to-transparent" aria-hidden />
         <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-[#121210] via-[#121210]/70 to-transparent" aria-hidden />
 
-        <motion.div className="flex h-full items-center gap-2 will-change-transform" style={{ x, width: "max-content" }}>
+        <motion.div aria-hidden className="flex h-full items-center gap-2 will-change-transform" style={{ x, width: "max-content" }}>
           {extended.map((g, i) => (
             <div key={`${g.title}-${i}`} className="shrink-0" style={{ width: ITEM_W }}>
               <div className="w-full overflow-hidden border border-[#3d3d34] bg-raised p-1.5 shadow-[0_6px_16px_rgba(0,0,0,0.45)] [clip-path:polygon(5px_0,100%_0,100%_calc(100%-5px),calc(100%-5px)_100%,0_100%,0_5px)]">

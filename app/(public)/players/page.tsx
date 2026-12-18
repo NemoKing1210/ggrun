@@ -189,6 +189,7 @@ export default async function PlayersPage({ searchParams }: { searchParams: Sear
                 <div className="flex items-start gap-3">
                   <AvatarWithPresence lastSeenAt={u.lastSeenAt} size="lg" locale={locale}>
                     <AvatarBadge
+                      seed={u.username}
                       name={u.displayName ?? u.username}
                       src={u.avatarUrl}
                       size="lg"

@@ -19,7 +19,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("./SettingsForm", () => ({
-  SettingsForm: () => <div data-testid="settings-form" />,
+  SettingsForm: () => <input data-testid="settings-form" aria-label="Bio" />,
 }));
 
 vi.mock("./SettingsSessions", () => ({
@@ -38,6 +38,7 @@ function session(id: string, isActive = true): AdminSessionRow {
 }
 
 const user = {
+  username: "ada",
   displayName: "Ada",
   bio: null,
   avatarUrl: null,
@@ -74,7 +75,16 @@ describe("SettingsTabs", () => {
   it("opens directly on the sessions tab when requested", () => {
     renderTabs("sessions", [session("s1")]);
     expect(screen.getByTestId("settings-sessions")).toBeTruthy();
-    expect(screen.queryByTestId("settings-form")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("keeps an unsaved draft while visiting sessions and hides the inactive fields", () => {
+    renderTabs("profile");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(t.settings.tabs.sessions) }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t.settings.tabs.profile }));
+    expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("draft");
   });
 
   it("shows the session count badge", () => {

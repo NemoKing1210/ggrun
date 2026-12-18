@@ -130,6 +130,28 @@ export async function getPendingCompletionForRoll(gameRollId: string, tx: Pick<t
   return rows[0] ?? null;
 }
 
+/** Only the latest report can be corrected. A new review supersedes any earlier refusal. */
+export async function getRejectedCompletionForRoll(gameRollId: string) {
+  const [latest] = await db
+    .select({
+      id: completionRequests.id,
+      gameRollId: completionRequests.gameRollId,
+      status: completionRequests.status,
+      outcome: completionRequests.outcome,
+      reason: completionRequests.reason,
+      rating: completionRequests.rating,
+      adminNote: completionRequests.adminNote,
+    })
+    .from(completionRequests)
+    .where(eq(completionRequests.gameRollId, gameRollId))
+    .orderBy(desc(completionRequests.requestedAt))
+    .limit(1);
+  if (latest?.status !== "rejected") return null;
+  const { id, outcome, reason, rating, adminNote } = latest;
+  if (outcome !== "passed" && outcome !== "dropped") return null;
+  return { id, gameRollId: latest.gameRollId, outcome, reason, rating, adminNote } as const;
+}
+
 export async function getPendingCompletionForPlayer(seasonPlayerId: string): Promise<CompletionRequest | null> {
   const rows = await db
     .select()

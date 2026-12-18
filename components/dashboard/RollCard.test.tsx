@@ -67,6 +67,10 @@ function card(over: {
   openRoll?: OpenRollView | null;
   pendingReroll?: PendingRerollView | null;
   pendingCompletion?: PendingCompletionView | null;
+  reportRules?: Parameters<typeof RollCard>[0]["reportRules"];
+  rejectedCompletion?: Parameters<typeof RollCard>[0]["rejectedCompletion"];
+  completionGuideHref?: string;
+  rerollBudget?: Parameters<typeof RollCard>[0]["rerollBudget"];
   rerollAvailability?: Parameters<typeof RollCard>[0]["rerollAvailability"];
   rerollNeedsApproval?: boolean;
   rerollApproved?: Parameters<typeof RollCard>[0]["rerollApproved"];
@@ -91,6 +95,10 @@ function card(over: {
         openRoll={over.openRoll ?? null}
         pendingReroll={over.pendingReroll ?? null}
         pendingCompletion={over.pendingCompletion ?? null}
+        reportRules={over.reportRules}
+        rejectedCompletion={over.rejectedCompletion}
+        completionGuideHref={over.completionGuideHref}
+        rerollBudget={over.rerollBudget}
         rerollAvailability={over.rerollAvailability ?? "allowed"}
         rerollNeedsApproval={over.rerollNeedsApproval ?? false}
         rerollApproved={over.rerollApproved ?? false}
@@ -218,18 +226,18 @@ describe("RollCard maximum difficulty", () => {
     expect(dialog.getByText(c.evidence)).toBeTruthy();
     expect(dialog.getByText(c.rule)).toBeTruthy();
     const attest = () => fireEvent.click(screen.getByRole("switch", { name: c.attest }));
-    const report = () => formOf(button(d.submit));
-    expect(button(d.submit).disabled).toBe(true);
+    const report = () => formOf(button(d.report.passNow));
+    expect(button(d.report.passNow).disabled).toBe(true);
     expect(new FormData(report()).has("difficultyConfirmed")).toBe(false);
     fireEvent.submit(report());
     expect(actions.resolve).not.toHaveBeenCalled();
     attest();
-    expect(button(d.submit).disabled).toBe(false);
+    expect(button(d.report.passNow).disabled).toBe(false);
     fireEvent.click(button(d.cancel));
     fireEvent.click(button(d.passedButton));
-    expect(button(d.submit).disabled).toBe(true);
+    expect(button(d.report.passNow).disabled).toBe(true);
     attest();
-    await act(async () => { fireEvent.click(button(d.submit)); });
+    await act(async () => { fireEvent.click(button(d.report.passNow)); });
     const data = actions.resolve.mock.calls[0][1] as FormData;
     expect(data.get("outcome")).toBe("passed");
     expect(data.getAll("difficultyConfirmed")).toEqual(["1"]);
@@ -242,7 +250,7 @@ describe("RollCard maximum difficulty", () => {
     const dialog = within(screen.getByRole("dialog"));
     expect(dialog.getByText(format(c.drop, { steps: 3 }))).toBeTruthy();
     expect(dialog.queryByRole("switch", { name: c.attest })).toBeNull();
-    expect(new FormData(formOf(dialog.getByRole("button", { name: d.dropButton }))).has("difficultyConfirmed")).toBe(false);
+    expect(new FormData(formOf(dialog.getByRole("button", { name: d.report.dropNow }))).has("difficultyConfirmed")).toBe(false);
   });
 });
 
@@ -407,6 +415,18 @@ describe("RollCard idle state", () => {
 });
 
 describe("RollCard open roll", () => {
+  it("links to the season guide only without explicit completion criteria", () => {
+    const completionGuideHref = "/seasons/sprint/rules";
+    const options = { openRoll: openRoll(), completionGuideHref };
+    const view = renderCard(options);
+    expect(screen.getByText(d.report.noEnding, { exact: false })).toBeTruthy();
+    expect(screen.getByRole("link", { name: t.core.nav.rules }).getAttribute("href")).toBe(completionGuideHref);
+    view.rerender(card({ ...options, conditions: [{ id: "c", text: { ru: "Без подсказок" }, from: null }] }));
+    expect(screen.queryByText(d.report.noEnding, { exact: false })).toBeNull();
+    view.rerender(card({ openRoll: options.openRoll }));
+    expect(screen.queryByText(d.report.noEnding, { exact: false })).toBeNull();
+  });
+
   it("shows the rolled game with its details and the resolve actions", () => {
     renderCard({ openRoll: openRoll({ game: game({ description: "Rip and tear." }) }) });
     expect(screen.getByText("Doom")).toBeTruthy();
@@ -435,6 +455,7 @@ describe("RollCard open roll", () => {
     const reroll = screen.getByRole("button", { name: d.rerollButton }) as HTMLButtonElement;
     expect(reroll.disabled).toBe(true);
     expect(reroll.getAttribute("title")).toBe(d.rerollLockedTitle);
+    expect(screen.getByText(d.rerollLockedTitle)).toBeTruthy();
   });
 
   it("explains disabled rerolls even when an older approval exists", () => {
@@ -442,6 +463,7 @@ describe("RollCard open roll", () => {
     const reroll = screen.getByRole("button", { name: d.rerollButton }) as HTMLButtonElement;
     expect(reroll.disabled).toBe(true);
     expect(reroll.title).toBe(d.rerollDisabledTitle);
+    expect(screen.getByText(d.rerollDisabledTitle)).toBeTruthy();
     expect(screen.queryByText(d.rerollApprovedBanner)).toBeNull();
   });
 
@@ -539,6 +561,114 @@ describe("RollCard open roll", () => {
   });
 });
 
+describe("RollCard judge feedback and report stakes", () => {
+  const reportRules = {
+    dice: { sides: 6, passDiceCount: 1, dropDiceCount: 2, dropStreakMultiplier: true },
+    points: { startingBalance: 0, bonusAddsToRollOnPass: true, resetBalanceAfterUse: true },
+    needsApproval: true, streakDrop: 1, balancePoints: 4,
+  };
+  const rejectedCompletion = {
+    id: "req-1", gameRollId: "r1", outcome: "passed", reason: "Credits", rating: 7, adminNote: "Please add a link",
+  } as const;
+  const options = { openRoll: openRoll(), reportRules, rejectedCompletion };
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+  it("restores a rejected pass and preserves the edited score and text after a failed submission", async () => {
+    actions.resolve.mockResolvedValueOnce({ error: "Try again" });
+    renderCard(options);
+    expect(screen.getByText(d.report.passRejected)).toBeTruthy();
+    expect(screen.getByText(rejectedCompletion.adminNote)).toBeTruthy();
+    fireEvent.click(button(d.report.fix));
+    const dialog = within(screen.getByRole("dialog", { name: d.passModalTitle }));
+    expect(dialog.getByText(rejectedCompletion.adminNote)).toBeTruthy();
+    expect(dialog.getByText(format(d.report.passBase, { count: 1, sides: 6 }))).toBeTruthy();
+    expect(dialog.queryByText(format(d.report.streak, { n: 2 }))).toBeNull();
+    expect(dialog.getByText(d.report.moderated)).toBeTruthy();
+    const comment = dialog.getByRole("textbox") as HTMLTextAreaElement;
+    const score = dialog.getByRole("spinbutton") as HTMLInputElement;
+    expect(comment.value).toBe("Credits");
+    expect(score.value).toBe("7");
+    fireEvent.change(comment, { target: { value: "Credits at example.com" } });
+    fireEvent.change(score, { target: { value: "8" } });
+    await act(async () => { fireEvent.click(button(d.report.send)); });
+    expect(dialog.getByRole("alert").textContent).toBe("Try again");
+    expect(comment.value).toBe("Credits at example.com");
+    expect(score.value).toBe("8");
+    await act(async () => { fireEvent.click(button(d.report.send)); });
+    expect(Object.fromEntries(actions.resolve.mock.calls[1][1] as FormData)).toEqual({
+      seasonPlayerId: "sp1", rollId: "r1", outcome: "passed", comment: "Credits at example.com", rating: "8",
+    });
+  });
+
+  it("opens a rejected drop with its reason and discloses both the streak and balance before review", async () => {
+    renderCard({ ...options, rejectedCompletion: { ...rejectedCompletion, outcome: "dropped", rating: null, reason: "Port issue" } });
+    expect(screen.getByText(d.report.dropRejected)).toBeTruthy();
+    fireEvent.click(button(d.report.fix));
+    const dialog = within(screen.getByRole("dialog", { name: d.dropModalTitle }));
+    expect(dialog.getByText(format(d.report.dropBase, { count: 2, sides: 6 }))).toBeTruthy();
+    expect(dialog.getByText(format(d.report.streak, { n: 2 }))).toBeTruthy();
+    expect(dialog.getByText(format(d.report.spent, { n: 4 }))).toBeTruthy();
+    expect(dialog.getByText(d.report.moderated)).toBeTruthy();
+    expect(dialog.queryByRole("spinbutton")).toBeNull();
+    const reason = dialog.getByRole("textbox") as HTMLTextAreaElement;
+    expect(reason.value).toBe("Port issue");
+    fireEvent.change(reason, { target: { value: "  abc  " } });
+    expect(button(d.report.send).disabled).toBe(true);
+    fireEvent.change(reason, { target: { value: "Progress reset" } });
+    await act(async () => { fireEvent.click(button(d.report.send)); });
+    expect(Object.fromEntries(actions.resolve.mock.calls[0][1] as FormData)).toEqual({
+      seasonPlayerId: "sp1", rollId: "r1", outcome: "dropped", reason: "Progress reset",
+    });
+  });
+
+  it("does not copy a previous pass into a drop or carry an open report to a new game", () => {
+    const view = renderCard(options);
+    fireEvent.click(button(d.dropButton));
+    const dialog = within(screen.getByRole("dialog"));
+    expect((dialog.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(dialog.queryByText(rejectedCompletion.adminNote)).toBeNull();
+    view.rerender(card({ ...options, openRoll: openRoll({ id: "r2" }) }));
+    expect(screen.queryByRole("button", { name: d.report.fix })).toBeNull();
+    expect(actions.resolve).not.toHaveBeenCalled();
+  });
+
+  it("does not revive a rejected report during another pending review or reaction", () => {
+    const view = renderCard(options);
+    const request = { id: "latest", reason: "New request", requestedAt: new Date().toISOString() };
+    for (const over of [
+      { pendingCompletion: { ...request, rating: 5, outcome: "passed" as const } },
+      { pendingReroll: request }, { reacting: true },
+    ]) {
+      view.rerender(card({ ...options, ...over }));
+      expect(screen.queryByText(rejectedCompletion.adminNote)).toBeNull();
+      expect(screen.queryByRole("button", { name: d.report.fix })).toBeNull();
+    }
+  });
+
+  it("explains an immediate, unmultiplied drop and distinguishes a kept balance from spent points", () => {
+    renderCard({ openRoll: options.openRoll, reportRules: {
+      ...reportRules, needsApproval: false, dice: { ...reportRules.dice, dropStreakMultiplier: false },
+      points: { ...reportRules.points, resetBalanceAfterUse: false },
+    } });
+    fireEvent.click(button(d.dropButton));
+    expect(screen.getByText(d.report.instant)).toBeTruthy();
+    expect(screen.getByText(format(d.report.kept, { n: 4 }))).toBeTruthy();
+    expect(screen.queryByText(format(d.report.streak, { n: 2 }))).toBeNull();
+    expect(button(d.report.dropNow).disabled).toBe(true);
+  });
+
+  it("does not promise a throw or extra distance when a season has no base dice or balance movement", () => {
+    renderCard({ openRoll: options.openRoll, reportRules: {
+      ...reportRules, dice: { ...reportRules.dice, dropDiceCount: 0 },
+      points: { ...reportRules.points, bonusAddsToRollOnPass: false },
+    } });
+    fireEvent.click(button(d.dropButton));
+    expect(screen.getByText(d.report.noDice)).toBeTruthy();
+    expect(screen.queryByText(format(d.report.spent, { n: 4 }))).toBeNull();
+    expect(screen.queryByText(format(d.report.streak, { n: 2 }))).toBeNull();
+  });
+});
+
 describe("RollCard resolve modals", () => {
   function withFork(goal: number) {
     return (
@@ -565,7 +695,7 @@ describe("RollCard resolve modals", () => {
     render(withFork(5));
     const f = t.board.forks;
     fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
-    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    const form = formOf(screen.getByRole("button", { name: d.report.passNow }));
     expect(screen.getByText(format(f.heading, { start: 2, end: 9 }))).toBeTruthy();
     const main = within(screen.getByRole("list", { name: f.main }));
     const short = within(screen.getByRole("list", { name: f.short }));
@@ -596,7 +726,7 @@ describe("RollCard resolve modals", () => {
     expect(screen.getByText(t.board.forks.offRoute)).toBeTruthy();
     const open = () => fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
     open();
-    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    const form = formOf(screen.getByRole("button", { name: d.report.passNow }));
     expect(within(form).queryByRole("switch", { name: format(t.iee.stops.confirm, { position: 7 }) })).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: t.board.forks.choose }));
     fireEvent.click(within(form).getByRole("button", { name: d.cancel }));
@@ -615,7 +745,7 @@ describe("RollCard resolve modals", () => {
   it("only sends the marker on explicit consent for the current goal", async () => {
     const view = render(withGoal(5));
     fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
-    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    const form = formOf(screen.getByRole("button", { name: d.report.passNow }));
     expect(new FormData(form).has("stopAt")).toBe(false);
     fireEvent.click(screen.getByRole("switch", { name: format(t.iee.stops.confirm, { position: 5 }) }));
     expect(new FormData(form).get("stopAt")).toBe("5");
@@ -631,7 +761,7 @@ describe("RollCard resolve modals", () => {
     render(withGoal(5, 1, { bonus: 3, penalty: 4, key: "3:4", bonusSum: 1, penaltySum: 2 }));
     const open = () => fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
     open();
-    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    const form = formOf(screen.getByRole("button", { name: d.report.passNow }));
     const toggle = () => fireEvent.click(screen.getByRole("switch", { name: t.board.bypass.choose }));
     expect(new FormData(form).has("bypass")).toBe(false);
     toggle();
@@ -651,7 +781,7 @@ describe("RollCard resolve modals", () => {
       render(withGoal(goal, available));
       expect(screen.getByText(available ? t.iee.stops.mark : t.iee.stops.earn)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
-      const form = formOf(screen.getByRole("button", { name: d.submit }));
+      const form = formOf(screen.getByRole("button", { name: d.report.passNow }));
       expect(within(form).queryByRole("switch")).toBeNull();
       expect(new FormData(form).has("stopAt")).toBe(false);
     },
@@ -665,7 +795,7 @@ describe("RollCard resolve modals", () => {
       target: { value: "loved it" },
     });
     fireEvent.change(screen.getByPlaceholderText(d.ratingPlaceholder), { target: { value: "8" } });
-    fireEvent.submit(formOf(screen.getByRole("button", { name: d.submit })));
+    fireEvent.submit(formOf(screen.getByRole("button", { name: d.report.passNow })));
     await waitFor(() => expect(actions.resolve).toHaveBeenCalledTimes(1));
     const formData = actions.resolve.mock.calls[0][1] as FormData;
     expect(formData.get("outcome")).toBe("passed");
@@ -684,7 +814,7 @@ describe("RollCard resolve modals", () => {
     expect(reason.minLength).toBe(5);
     fireEvent.change(reason, { target: { value: "not my thing" } });
     fireEvent.submit(
-      formOf(within(screen.getByRole("dialog")).getByRole("button", { name: d.dropButton })),
+      formOf(within(screen.getByRole("dialog")).getByRole("button", { name: d.report.dropNow })),
     );
     await waitFor(() => expect(actions.resolve).toHaveBeenCalledTimes(1));
     const formData = actions.resolve.mock.calls[0][1] as FormData;
@@ -692,14 +822,33 @@ describe("RollCard resolve modals", () => {
     expect(formData.get("reason")).toBe("not my thing");
   });
 
+  it("discloses the allowance before and after an instant swap and spends no time asking for a reason", async () => {
+    renderCard({ openRoll: openRoll(), rerollBudget: { limit: 3, used: 2 } });
+    const remaining = format(d.rerollRemaining, { left: 1, limit: 3 });
+    expect(screen.getByText(remaining)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: d.rerollButton }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(remaining)).toBeTruthy();
+    expect(dialog.getByText(format(d.rerollAfter, { left: 0 }))).toBeTruthy();
+    expect(dialog.queryByRole("textbox")).toBeNull();
+    expect(dialog.queryByText(d.publicNote)).toBeNull();
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: d.rerollNow })); });
+    expect(Object.fromEntries(actions.resolve.mock.calls[0][1] as FormData)).toEqual({
+      seasonPlayerId: "sp1", rollId: "r1", outcome: "rerolled",
+    });
+  });
+
   it("submits a moderated reroll with its reason", async () => {
-    renderCard({ openRoll: openRoll(), rerollNeedsApproval: true });
+    renderCard({ openRoll: openRoll(), rerollNeedsApproval: true, rerollBudget: { limit: 2, used: 0 } });
     fireEvent.click(screen.getByRole("button", { name: d.rerollButton }));
     expect(screen.getByText(d.rerollModalTitle)).toBeTruthy();
+    expect(screen.getByText(d.rerollConfirm)).toBeTruthy();
+    expect(screen.getByText(format(d.rerollAfter, { left: 1 }))).toBeTruthy();
+    expect(screen.getByText(d.publicNote)).toBeTruthy();
     const reason = screen.getByPlaceholderText(d.rerollReasonPlaceholder) as HTMLTextAreaElement;
     expect(reason.required).toBe(true);
     fireEvent.change(reason, { target: { value: "wrong genre" } });
-    fireEvent.submit(formOf(screen.getByRole("button", { name: d.submit })));
+    fireEvent.submit(formOf(screen.getByRole("button", { name: d.report.send })));
     await waitFor(() => expect(actions.resolve).toHaveBeenCalledTimes(1));
     const formData = actions.resolve.mock.calls[0][1] as FormData;
     expect(formData.get("outcome")).toBe("rerolled");

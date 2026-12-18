@@ -113,7 +113,7 @@ describe("SeasonCard", () => {
       ],
     });
     expect(html).toContain("+3");
-    expect(html).toContain("5 players");
+    expect(html).toContain("Players · 5");
   });
 
   it("draws the board distribution bar from the cell mix", () => {

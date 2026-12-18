@@ -1,5 +1,8 @@
 import type { FeedRow } from "@/lib/modules/season/repository/players";
 
+/** The feed endpoint limits the event window before applying the selected category. */
+export const FEED_LIMIT = 80;
+
 /**
  * Feed rows cross the server→client boundary (page → explorer, API → query),
  * so Dates travel as ISO strings. `payload` is already plain JSON from jsonb.

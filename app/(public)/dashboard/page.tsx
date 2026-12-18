@@ -3,16 +3,12 @@ import {
   ArrowPathIcon,
   ArrowRightIcon,
   BookOpenIcon,
-  ArrowsRightLeftIcon,
   BanknotesIcon,
-  BoltIcon,
-  ChartBarIcon,
   CheckCircleIcon,
   FireIcon,
   FlagIcon,
   MapIcon,
   MapPinIcon,
-  StarIcon,
   TrophyIcon,
 } from "@heroicons/react/24/outline";
 import Link from "next/link";
@@ -50,7 +46,8 @@ import { AvatarBadge } from "@/components/ui/AvatarBadge";
 import { DashboardAdventure } from "@/components/dashboard/DashboardAdventure";
 import { withCurrentGames } from "@/components/board/adventure/current-games";
 import { cellGuideSettings } from "@/components/board/cell-guide";
-import { CELL_THEME } from "@/components/board/cell-theme";
+import { SeasonJoinGuide } from "@/components/landing/SeasonJoinGuide";
+import { PlayerTime } from "@/components/ui/PlayerTime";
 import { EmptyState, PageHeader } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/PageContainer";
 import { BotBadge } from "@/components/ui/BotBadge";
@@ -65,6 +62,7 @@ import {
   getPendingRerollForPlayer,
   getPendingCompletionForPlayer,
   getRecentRolls,
+  getRejectedCompletionForRoll,
 } from "@/lib/modules/catalog/repository";
 import { canReroll, SeasonConfigSchema } from "@/lib/engine";
 import {
@@ -76,7 +74,7 @@ import {
 import { getSeasonRegistry } from "@/lib/modules/iee/registry";
 import { decisionView, reactionWindowView } from "@/lib/modules/iee/decisions";
 import { offeredGames, type GameChoiceContext } from "@/lib/modules/iee/executor";
-import { getActiveRolls, getLeaderboard, getPlayerMoves, getSeasonPlayerForUser } from "@/lib/modules/season/repository/players";
+import { getActiveRolls, getLastSeasonResult, getLeaderboard, getPlayerMoves, getSeasonPlayerForUser } from "@/lib/modules/season/repository/players";
 import {
   getActiveSeason,
   getBoardCells,
@@ -85,14 +83,6 @@ import {
 import { getT } from "@/lib/i18n/server";
 import { format } from "@/lib/i18n/format";
 import { resolveBoardTheme } from "@/lib/engine/config/board-theme";
-import type { Locale } from "@/lib/i18n/config";
-
-const dateLocales: Record<Locale, string> = {
-  en: "en-US",
-  ru: "ru-RU",
-  uk: "uk-UA",
-};
-
 function StatTile({
   label,
   value,
@@ -117,24 +107,26 @@ function StatTile({
   );
 }
 
-function CellMiniIcon({ type, className }: { type: string; className?: string }) {
-  const cls = className ?? "size-3.5";
-  switch (type) {
-    case "start":
-      return <FlagIcon className={cls} aria-hidden />;
-    case "finish":
-      return <TrophyIcon className={cls} aria-hidden />;
-    case "penalty":
-      return <FireIcon className={cls} aria-hidden />;
-    case "bonus":
-      return <StarIcon className={cls} aria-hidden />;
-    case "teleport":
-      return <ArrowsRightLeftIcon className={cls} aria-hidden />;
-    case "event":
-      return <BoltIcon className={cls} aria-hidden />;
-    default:
-      return null;
-  }
+async function PreviousSeason({ userId, username }: { userId: string; username: string }) {
+  const last = await getLastSeasonResult(userId);
+  if (!last) return null;
+  const { t } = await getT();
+  return (
+    <section className="hud-card mt-4 flex flex-wrap items-center justify-between gap-4 p-4">
+      <div>
+        <p className="text-sm text-dim">{t.profile.route.previous}</p>
+        <h2 className="font-display text-xl">{last.title}</h2>
+        <p className="text-sm text-zinc-300">
+          {format(t.profile.memory.lastCell, { position: last.position })}
+          {" · "}{format(t.profile.memory.moments.total, { count: last.passed })}
+        </p>
+      </div>
+      <Link href={`/players/${encodeURIComponent(username)}?run=${encodeURIComponent(last.slug)}#season-memory`}
+        className="hud-btn hud-btn-primary inline-flex min-h-11 items-center gap-2">
+        {t.core.dashboard.seasonMemory}<ArrowRightIcon className="size-4" aria-hidden />
+      </Link>
+    </section>
+  );
 }
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -161,6 +153,7 @@ export default async function DashboardPage() {
         >
           {t.core.dashboard.noActiveSeason}
         </EmptyState>
+        <PreviousSeason userId={user.id} username={user.username} />
       </PageContainer>
     );
   }
@@ -180,15 +173,8 @@ export default async function DashboardPage() {
             />
           }
         />
-        <EmptyState
-          action={
-            <Link className="hud-btn inline-flex min-h-11 items-center gap-2" href={`/seasons/${season.slug}/board`}>
-              {t.seasons.overview.viewBoard}<ArrowRightIcon className="size-4" aria-hidden />
-            </Link>
-          }
-        >
-          {t.core.dashboard.notInSeason}
-        </EmptyState>
+        <SeasonJoinGuide username={user.username} seasonSlug={season.slug} />
+        <PreviousSeason userId={user.id} username={user.username} />
       </PageContainer>
     );
   }
@@ -211,7 +197,7 @@ export default async function DashboardPage() {
     getPendingRerollForPlayer(seasonPlayer.id),
     getPendingCompletionForPlayer(seasonPlayer.id),
     getPlayerMoves(seasonPlayer.id, 12),
-    getRecentRolls(seasonPlayer.id, 8),
+    getRecentRolls(seasonPlayer.id, 12),
     getMainBoard(season.id),
     getCatalogPreview(20),
     getLeaderboard(season.id),
@@ -223,11 +209,12 @@ export default async function DashboardPage() {
   const beforeFirstDraw = !openRoll && !recentRolls.length && seasonPlayer.rollSeq === 0;
   const opening = beforeFirstDraw && iee?.enabled && iee.challengeOnFirstRoll && iee.events.length > 0;
   const pin = opening && iee.firstRollEvent;
-  const [approvedReroll, rollConditions, peers, [opener]] = await Promise.all([
+  const [approvedReroll, rollConditions, peers, [opener], rejectedCompletion] = await Promise.all([
     openRoll ? getApprovedRerollForRoll(openRoll.id) : null,
     listRollConditions([...(openRoll ? [openRoll.id] : []), ...recentRolls.map((r) => r.id)]),
     openRoll?.game && seasonPlayer.status === "active" && !isBotUsername(user.username) ? getGamePeers(user.id, openRoll.id) : [],
     pin && iee.events.includes(pin) ? getEventTemplatesByKeys([pin]) : [],
+    openRoll ? getRejectedCompletionForRoll(openRoll.id) : null,
   ]);
   const conditionsOf = (rollId: string) => (rollConditions.get(rollId) ?? []).map((c) => ({ id: c.id, text: c.text, from: c.from }));
 
@@ -330,13 +317,8 @@ export default async function DashboardPage() {
   const totalCells = cells.length || 1;
   const progressPct = Math.round((seasonPlayer.position / Math.max(1, totalCells - 1)) * 100);
 
-  const dateFormatter = new Intl.DateTimeFormat(dateLocales[locale], {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-  });
+  const rerollBudget = seasonConfig.success && seasonConfig.data.rerolls.allowed
+    ? { limit: seasonConfig.data.rerolls.limitPerGame, used: seasonPlayer.rerollsUsed } : undefined;
 
   const toGameSummary = (
     g: {
@@ -384,6 +366,8 @@ export default async function DashboardPage() {
   };
 
   const d = t.core.dashboard;
+  const memoryHref = seasonPlayer.status === "finished"
+    ? `/players/${encodeURIComponent(user.username)}?run=${encodeURIComponent(season.slug)}#season-memory` : undefined;
   const rank = boardPlayers.findIndex((p) => p.id === seasonPlayer.id) + 1;
   const challengeCount = challenges.filter((c) => c.status === "assigned" || c.status === "revision").length;
 
@@ -402,7 +386,7 @@ export default async function DashboardPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#464638] px-3 py-2 sm:px-4">
             <div className="flex min-w-0 items-center gap-3">
               <Link href={`/players/${user.username}`} aria-label={t.profile.listing.viewProfile}>
-                <AvatarBadge name={user.displayName ?? user.username} src={user.avatarUrl ?? null} seed={user.id} size="md" />
+                <AvatarBadge name={user.displayName ?? user.username} src={user.avatarUrl ?? null} seed={user.username} size="md" />
               </Link>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -445,7 +429,7 @@ export default async function DashboardPage() {
             </Link>
             <StatTile label={d.statStreakPass} value={String(seasonPlayer.streakPass)} icon={CheckCircleIcon} />
             <StatTile label={d.statStreakDrop} value={String(seasonPlayer.streakDrop)} icon={FireIcon} />
-            <StatTile label={d.statRerolls} value={String(seasonPlayer.rerollsUsed)} icon={ArrowPathIcon} />
+            <StatTile label={d.statRerolls} value={rerollBudget ? `${Math.max(0, rerollBudget.limit - rerollBudget.used)} / ${rerollBudget.limit}` : "—"} icon={ArrowPathIcon} />
           </div>
           <div role="progressbar" aria-label={d.statProgress} aria-valuenow={progressPct} className="h-1 bg-background" title={`${d.statProgress} · ${progressPct}%`}>
             <div className="h-full bg-amber" style={{ width: `${Math.min(100, progressPct)}%` }} />
@@ -484,14 +468,22 @@ export default async function DashboardPage() {
         }}
         objects={boardObjects}
         entries={views}
-        equipment={inventory || wheel ? <div className="grid min-w-0 gap-4">
+        turnState={{
+          latestMove: lastMoves[0]?.id,
+          balance: seasonPlayer.balancePoints,
+          memoryHref,
+          hasGame: !!openRoll,
+          wheelReady: wheel?.status === "ready",
+          checkpoint: offer?.position,
+        }}
+        equipment={inventory || wheel ? <div key="gear" className="grid min-w-0 gap-4">
           {inventory && (
             <InventoryLauncher key="equipment" userId={user.id}
               {...inventory.panel}
               deciding={decisionCards.length > 0 || reactionCards.length > 0 || choiceCard !== null}
             />
           )}
-          {wheel && <EventWheel wheel={wheel} theme={resolveBoardTheme(season.config)} earnsStop={stops !== undefined} />}
+          {wheel && <EventWheel key="wheel" wheel={wheel} theme={resolveBoardTheme(season.config)} earnsStop={stops !== undefined} />}
         </div> : null}
         challenges={iee?.enabled && challenges.length > 0 ? (
           <ChallengesPanel key="challenges" challenges={challenges} itemNames={itemNames} effectNames={effectNames}
@@ -528,14 +520,12 @@ export default async function DashboardPage() {
             />
             {seasonPlayer.finishedAt ? (
               <p className="text-base text-zinc-300">
-                {format(t.core.dashboard.finishedOn, {
-                  date: dateFormatter.format(seasonPlayer.finishedAt),
-                })}
+                <PlayerTime at={seasonPlayer.finishedAt.toISOString()} template={t.core.dashboard.finishedOn} />
               </p>
             ) : null}
             <p className="text-sm text-dim">{t.core.dashboard.runOverHint}</p>
-            {seasonPlayer.status === "finished" && (
-              <Link href={`/players/${encodeURIComponent(user.username)}?run=${encodeURIComponent(season.slug)}#season-memory`}
+            {memoryHref && (
+              <Link href={memoryHref}
                 className="hud-btn hud-btn-primary inline-flex min-h-11 items-center gap-2">
                 {t.core.dashboard.seasonMemory}
                 <ArrowRightIcon className="size-4" aria-hidden />
@@ -544,6 +534,15 @@ export default async function DashboardPage() {
           </section>
         ) : (
           <RollCard key="current-game"
+            rejectedCompletion={rejectedCompletion}
+            reportRules={seasonConfig.success ? {
+              dice: seasonConfig.data.dice, points: seasonConfig.data.points,
+              needsApproval: seasonConfig.data.moderation.completionRequireApproval,
+              streakDrop: seasonPlayer.streakDrop, balancePoints: seasonPlayer.balancePoints,
+            } : undefined}
+            rerollBudget={rerollBudget}
+            completionGuideHref={seasonConfig.success && seasonConfig.data.rules.mode === "manual" && season.rulesMd?.trim()
+              ? undefined : `/seasons/${season.slug}/rules`}
             difficultyChallenge={committed ? "accepted" : canCommit ? "available" : undefined}
             peers={peers}
             bypass={seasonConfig.success && !seasonConfig.data.board.crossroads
@@ -619,117 +618,40 @@ export default async function DashboardPage() {
       <SeasonMoments moments={moments} labels={t.profile.memory} slug={season.slug}
         mode={seasonPlayer.status === "active" ? "active" : "inactive"} />
 
-      {/* Game history */}
-      <section
-        aria-label={t.core.dashboard.history}
-        className="grid animate-hud-rise gap-6 lg:grid-cols-2"
-        style={{ animationDelay: "90ms" }}
-      >
-        <div className="hud-card flex flex-col p-0">
-          <div className="flex items-center gap-2 border-b border-[#3d3d34] bg-raised/40 px-4 py-3">
-            <ChartBarIcon className="size-4 text-amber" aria-hidden />
-            <h2 className="font-display text-sm uppercase tracking-widest">
-              {t.core.dashboard.history}
-            </h2>
-            <span className="ml-auto font-mono text-[10px] tracking-widest text-dim">
-              {lastMoves.length}
-            </span>
-          </div>
-          <div className="flex-1 p-4">
-            {lastMoves.length === 0 ? (
-              <p className="border border-dashed border-dim/20 bg-background/30 px-4 py-8 text-center font-mono text-xs tracking-wide text-dim">
-                {t.core.dashboard.historyEmpty}
-              </p>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {lastMoves.map((move) => (
-                  <li
-                    key={move.id}
-                    className="group flex items-center gap-3 border border-[#3d3d34] bg-background/40 px-3 py-2.5 transition-colors hover:border-amber/30 hover:bg-background/60 [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]"
-                  >
-                    <span className="ammo-counter inline-flex shrink-0 items-center justify-center border border-amber/40 bg-amber/10 px-2 py-1 font-mono text-xs tracking-wide text-amber [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                      {move.diceResults.join("+")}
-                    </span>
-                    <span className="font-mono text-sm tracking-wide">
-                      {format(t.core.dashboard.moveFormat, {
-                        from: move.fromPosition,
-                        to: move.toPosition,
-                      })}
-                    </span>
-                    <span className="hidden items-center gap-1.5 sm:inline-flex">
-                      {move.cellLandedType ? (
-                        <>
-                          <span
-                            className={`inline-block size-2 ${CELL_THEME[move.cellLandedType].dot} [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]`}
-                            aria-hidden
-                          />
-                          <span className="font-mono text-[11px] uppercase tracking-widest text-dim">
-                            {t.core.cellTypes[move.cellLandedType]}
-                          </span>
-                          <CellMiniIcon
-                            type={move.cellLandedType}
-                            className="size-3.5 opacity-50"
-                          />
-                        </>
-                      ) : (
-                        <span className="font-mono text-xs text-dim">—</span>
-                      )}
-                    </span>
-                    <time
-                      dateTime={move.createdAt.toISOString()}
-                      className="ml-auto hidden shrink-0 font-mono text-[11px] text-dim sm:block"
-                    >
-                      {dateFormatter.format(move.createdAt)}
-                    </time>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+      <section aria-label={t.profile.route.history} className="hud-card min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3d3d34] bg-raised/40 px-4 py-2">
+          <h2 className="font-display text-base uppercase tracking-wider">{t.profile.route.history}</h2>
+          <Link href={`/players/${user.username}/games`} className="inline-flex min-h-11 items-center gap-1 text-sm text-amber hover:underline">
+            {d.allGames}<ArrowRightIcon className="size-4" aria-hidden />
+          </Link>
         </div>
-
-        <div className="hud-card flex flex-col p-0">
-          <div className="flex items-center gap-2 border-b border-[#3d3d34] bg-raised/40 px-4 py-3">
-            <TrophyIcon className="size-4 text-amber" aria-hidden />
-            <h2 className="font-display text-sm uppercase tracking-widest">
-              {t.core.dashboard.games}
-            </h2>
-            <span className="ml-auto font-mono text-[10px] tracking-widest text-dim">
-              {recentRolls.length}
-            </span>
-            <Link href={`/players/${user.username}/games`} className="inline-flex items-center gap-1 text-sm text-amber hover:underline">
-              {d.allGames}<ArrowRightIcon className="size-4" aria-hidden />
-            </Link>
-          </div>
-          <div className="flex-1 p-4">
-            {recentRolls.length === 0 ? (
-              <p className="border border-dashed border-dim/20 bg-background/30 px-4 py-8 text-center font-mono text-xs tracking-wide text-dim">
-                {t.core.dashboard.historyEmpty}
-              </p>
-            ) : (
-              <GamesHistory
-                rolls={recentRolls.map((roll) => {
-                  const fromLabel = dateFormatter.format(roll.rolledAt);
-                  const toLabel = roll.resolvedAt ? dateFormatter.format(roll.resolvedAt) : null;
-                  return {
-                    id: roll.id,
-                    status: roll.status,
-                    rolledAt: roll.rolledAt.toISOString(),
-                    timeLabel: toLabel ? `${fromLabel} → ${toLabel}` : fromLabel,
-                    game: toGameSummary(roll.game),
-                    rating: roll.rating != null ? Number(roll.rating) : null,
-                    notes: roll.notes,
-                    tipEditor: roll.status === "passed" && !isBotUsername(user.username)
-                      ? { body: tips.get(roll.id) ?? null, canShare: !!roll.game && inStandings }
-                      : undefined,
-                    conditions: roll.maxDifficultyAcceptedAt
-                      ? [{ id: "max-difficulty", text: { ru: t.core.common.maxDifficulty }, from: null }, ...conditionsOf(roll.id)]
-                      : conditionsOf(roll.id),
-                  };
-                })}
-              />
-            )}
-          </div>
+        <div className="p-3 sm:p-4">
+          {!recentRolls.length && !lastMoves.length ? (
+            <p className="py-4 text-center text-sm text-dim">{t.profile.route.empty}</p>
+          ) : (
+            <GamesHistory
+              boardPath={`/seasons/${season.slug}/board`}
+              moves={lastMoves.map((move) => ({
+                id: move.id, gameRollId: move.gameRollId, createdAt: move.createdAt.toISOString(),
+                from: move.fromPosition, to: move.toPosition, dice: move.diceResults, cell: move.cellLandedType,
+              }))}
+              rolls={recentRolls.map((roll) => ({
+                id: roll.id,
+                status: roll.status,
+                rolledAt: roll.rolledAt.toISOString(),
+                resolvedAt: roll.resolvedAt?.toISOString(),
+                game: toGameSummary(roll.game),
+                rating: roll.rating != null ? Number(roll.rating) : null,
+                notes: roll.notes,
+                tipEditor: roll.status === "passed" && !isBotUsername(user.username)
+                  ? { body: tips.get(roll.id) ?? null, canShare: !!roll.game && inStandings }
+                  : undefined,
+                conditions: roll.maxDifficultyAcceptedAt
+                  ? [{ id: "max-difficulty", text: { ru: t.core.common.maxDifficulty }, from: null }, ...conditionsOf(roll.id)]
+                  : conditionsOf(roll.id),
+              }))}
+            />
+          )}
         </div>
       </section>
     </PageContainer>

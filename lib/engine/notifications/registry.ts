@@ -42,6 +42,7 @@ const seasonActions: NotificationActionDef[] = [
 ];
 
 const challengesHref = "/dashboard#hq-challenges";
+const currentGameHref = "/dashboard#hq-current-game";
 
 export const NOTIFICATION_TEMPLATES: Record<NotificationKind, NotificationTemplate> = {
   player_added: {
@@ -146,8 +147,8 @@ export const NOTIFICATION_TEMPLATES: Record<NotificationKind, NotificationTempla
     bodyKey: "completionRejected",
     severity: "danger",
     icon: "XCircleIcon",
-    href: "/dashboard",
-    actions: dashboardActions,
+    href: currentGameHref,
+    actions: [{ id: "open_dashboard", labelKey: "openDashboard", href: currentGameHref }],
     dedupeKeyOf: ({ requestId }) => (requestId ? `completion:rejected:${requestId}` : null),
   },
   challenge_revision: {

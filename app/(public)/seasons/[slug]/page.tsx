@@ -17,7 +17,7 @@ import {
   getBoardCells,
 } from "@/lib/modules/season/repository/seasons";
 import { getLeaderboard, getSeasonStats } from "@/lib/modules/season/repository/players";
-import { getEventFeed } from "@/lib/modules/season/repository/players";
+import { PlayerTime } from "@/components/ui/PlayerTime";
 import { AvatarWithPresence } from "@/components/ui/Presence";
 import { AvatarFallback } from "@/components/ui/AvatarFallback";
 
@@ -41,23 +41,17 @@ export default async function SeasonOverviewPage({
 
   const kicker = format(t.core.common.seasonKicker, { season: season.title });
 
-  const [board, leaderboard, stats, feed] = await Promise.all([
+  const [board, leaderboard, stats] = await Promise.all([
     getMainBoard(season.id),
     getLeaderboard(season.id),
     getSeasonStats(season.id),
-    getEventFeed(season.id, 5),
   ]);
 
   const cells = board ? await getBoardCells(board.id) : [];
   const top = leaderboard.slice(0, 5);
 
-  const dateFmt = new Intl.DateTimeFormat(locale, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const archived = season.status === "finished" || season.status === "archived";
+  const profileLink = (name: string) => `/players/${encodeURIComponent(name)}${archived ? `?run=${encodeURIComponent(season.slug)}#season-memory` : ""}`;
   return (
     <PageContainer>
       <SeasonLiveRefresh seasonId={season.id} labels={{ updated: t.feed.updated }} />
@@ -109,11 +103,11 @@ export default async function SeasonOverviewPage({
             </div>
             <div className="flex justify-between">
               <dt className="text-dim">{t.seasons.card.startedAt}</dt>
-              <dd>{season.startedAt ? dateFmt.format(season.startedAt) : "—"}</dd>
+              <dd>{season.startedAt ? <PlayerTime at={season.startedAt.toISOString()} year /> : "—"}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-dim">{t.seasons.card.finishedAt}</dt>
-              <dd>{season.finishedAt ? dateFmt.format(season.finishedAt) : "—"}</dd>
+              <dd>{season.finishedAt ? <PlayerTime at={season.finishedAt.toISOString()} year /> : "—"}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-dim">{t.seasons.card.cells}</dt>
@@ -121,7 +115,7 @@ export default async function SeasonOverviewPage({
             </div>
             <div className="flex justify-between">
               <dt className="text-dim">{t.core.nav.board}</dt>
-              <dd>{board ? board.name : "—"}</dd>
+              <dd>{board?.name === "Main board" ? t.seasons.overview.mainBoard : board?.name ?? "—"}</dd>
             </div>
           </dl>
           {season.status === "active" ? (
@@ -186,7 +180,7 @@ export default async function SeasonOverviewPage({
                     lastSeenAt={p.lastSeenAt}
                     size="sm"
                     locale={locale}
-                    href={`/players/${p.username}`}
+                    href={profileLink(p.username)}
                   >
                     {p.avatarUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -207,7 +201,7 @@ export default async function SeasonOverviewPage({
                     )}
                   </AvatarWithPresence>
                   <Link
-                    href={`/players/${p.username}`}
+                    href={profileLink(p.username)}
                     className="flex-1 truncate font-mono text-sm hover:text-amber"
                   >
                     {p.displayName ?? p.username}
@@ -215,7 +209,7 @@ export default async function SeasonOverviewPage({
                   {isBotUsername(p.username) ? <BotBadge label={t.core.common.bot} /> : null}
                   <span className="font-mono text-xs text-amber">#{p.position}</span>
                   <Link
-                    href={`/players/${p.username}`}
+                    href={profileLink(p.username)}
                     className="inline-flex items-center justify-center border border-dim/40 px-1 py-0.5 text-dim hover:text-amber"
                     aria-label={p.username}
                   >
@@ -267,7 +261,7 @@ export default async function SeasonOverviewPage({
             })}
             {cells.length > 48 ? (
               <div className="col-span-full text-center font-mono text-xs text-dim">
-                +{cells.length - 48} more
+                {format(t.seasons.overview.moreCells, { count: cells.length - 48 })}
               </div>
             ) : null}
           </div>
@@ -283,7 +277,6 @@ export default async function SeasonOverviewPage({
           <div className="font-mono text-xs uppercase tracking-widest text-dim">
             {t.seasons.tabs.feed}
           </div>
-          <div className="mt-1 font-display text-lg">{feed.length} events</div>
           <div className="mt-1 inline-flex items-center gap-1 font-mono text-xs text-amber">
             {t.seasons.overview.viewFeed}
             <ArrowRightIcon className="h-3 w-3" aria-hidden />
@@ -298,7 +291,7 @@ export default async function SeasonOverviewPage({
             {t.seasons.tabs.rules}
           </div>
           <div className="mt-1 line-clamp-2 text-sm text-dim">
-            {season.rulesMd ? season.rulesMd.slice(0, 100) : "—"}
+            {season.rulesMd?.trim() ? season.rulesMd.slice(0, 100) : t.rules.sections.flow}
           </div>
           <div className="mt-1 inline-flex items-center gap-1 font-mono text-xs text-amber">
             {t.seasons.overview.viewRules}
@@ -313,7 +306,7 @@ export default async function SeasonOverviewPage({
           <div className="font-mono text-xs uppercase tracking-widest text-dim">
             {t.seasons.tabs.leaderboard}
           </div>
-          <div className="mt-1 font-display text-lg">{leaderboard.length} players</div>
+          <div className="mt-1 font-display text-lg">{format(t.seasons.card.participants, { count: leaderboard.length })}</div>
           <div className="mt-1 inline-flex items-center gap-1 font-mono text-xs text-amber">
             {t.seasons.overview.viewLeaderboard}
             <ArrowRightIcon className="h-3 w-3" aria-hidden />

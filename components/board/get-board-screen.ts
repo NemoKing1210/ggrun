@@ -105,7 +105,7 @@ export async function getBoardScreen(season: Season, requestedCell?: string | st
     boardId: board.id,
     props: {
       seasonId: season.id, cells, players, rolls, stats, objects, milestones, lighthouse, sites, character,
-      seasonStartedAt: season.startedAt?.toISOString() ?? null,
+      seasonStartedAt: season.status === "active" ? season.startedAt?.toISOString() ?? null : null,
       loop: config.board.loop,
       route: config.board.route,
       cellSettings: cellGuideSettings(config),

@@ -46,6 +46,7 @@ export default async function SettingsPage({
         <SettingsTabs
           initialTab={initialTab}
           user={{
+            username: user.username,
             displayName: user.displayName,
             bio: user.bio,
             avatarUrl: user.avatarUrl,

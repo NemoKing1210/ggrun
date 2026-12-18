@@ -550,20 +550,8 @@ export function BoardView({
     return acc;
   }, [objects]);
 
-  const leader = useMemo(
-    () =>
-      players.reduce<BoardPlayer | null>(
-        (best, p) =>
-          !best ||
-          p.position > best.position ||
-          (p.position === best.position && p.balancePoints > best.balancePoints)
-            ? p
-            : best,
-        null,
-      ),
-    [players],
-  );
-
+  // getLeaderboard already orders finishers by arrival, ahead of active players.
+  const leader = players.find((p) => p.status === "finished" || p.status === "active");
   const activeCount = players.filter((p) => p.status === "active").length;
 
   const rows: BoardCell[][] = [];
@@ -603,7 +591,7 @@ export function BoardView({
           initial="hidden"
           animate="show"
         >
-          <UptimeTile seasonStartedAt={seasonStartedAt} />
+          {seasonStartedAt && <UptimeTile seasonStartedAt={seasonStartedAt} />}
           <StatTile
             label={t.board.stats.participants}
             value={`${activeCount}/${players.length}`}
@@ -779,7 +767,7 @@ export function BoardView({
                                 <span
                                   className={`border px-1.5 py-0.5 font-mono text-[10px] leading-none uppercase tracking-widest [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)] ${roll.status === "in_progress" ? "border-military/30 bg-military/10 text-military" : "border-amber/30 bg-amber/10 text-amber"}`}
                                 >
-                                  {roll.status === "in_progress" ? "IN PROGRESS" : "ROLLED"}
+                                  {t.profile.rollStats[roll.status]}
                                 </span>
                               </div>
                               {roll.genres.length > 0 ? (

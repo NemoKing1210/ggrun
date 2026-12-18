@@ -13,6 +13,7 @@ import {
 import type { ComponentType, ReactNode, SVGProps } from "react";
 
 import { FeedList } from "@/components/feed/feed-list";
+import { SeasonActions, type SeasonViewer } from "@/components/landing/SeasonActions";
 import { SeasonUptime } from "@/components/landing/SeasonUptime";
 import { LiveBadge, LiveFlash, SeasonLiveRefresh } from "@/components/realtime/season-live";
 import { StatusBadge } from "@/components/ui/status";
@@ -20,6 +21,10 @@ import { PageContainer } from "@/components/ui/PageContainer";
 import { SeasonMissing } from "@/components/ui/season-missing";
 import { AvatarWithPresence } from "@/components/ui/Presence";
 import { AvatarFallback } from "@/components/ui/AvatarFallback";
+import { getCurrentUser } from "@/lib/infrastructure/auth/session";
+import { getSiteSettings } from "@/lib/modules/site-settings/repository/site-settings";
+import { getApprovedRerollForRoll, getOpenRoll, getPendingCompletionForPlayer, getPendingRerollForPlayer } from "@/lib/modules/catalog/repository";
+import { hasPendingDecision } from "@/lib/modules/iee/decisions";
 import {
   getEventFeed,
   getLeaderboard,
@@ -45,13 +50,11 @@ function PlayerAvatar({
   username,
   displayName,
   avatarUrl,
-  userId,
   size = "sm",
 }: {
   username: string;
   displayName: string | null;
   avatarUrl: string | null;
-  userId?: string | null;
   size?: "sm" | "md" | "lg";
 }) {
   const dim = size === "lg" ? "size-16" : size === "md" ? "size-12" : "size-8";
@@ -70,7 +73,7 @@ function PlayerAvatar({
   }
   return (
     <AvatarFallback
-      seed={userId ?? username}
+      seed={username}
       name={displayName ?? username}
       className={`${dim} shrink-0 border border-dim/30`}
       emojiClassName={emoji}
@@ -146,7 +149,7 @@ function ChampionRow({
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
         <div className="absolute left-3 top-3 flex items-center gap-1.5 border border-amber bg-amber px-2 py-0.5 font-display text-[11px] uppercase tracking-widest text-black">
-          <TrophyIcon className="h-3.5 w-3.5" aria-hidden />#{rank} {t.leaderboard.champion}
+          <TrophyIcon className="h-3.5 w-3.5" aria-hidden />#{rank} {row.status === "finished" ? t.leaderboard.champion : t.leaderboard.stats.leader}
         </div>
         <div className="absolute right-3 top-3">
           <StatusBadge
@@ -165,7 +168,6 @@ function ChampionRow({
                 username={row.username}
                 displayName={row.displayName}
                 avatarUrl={row.avatarUrl}
-                userId={row.playerId}
                 size="md"
               />
             </AvatarWithPresence>
@@ -257,7 +259,6 @@ function TopRow({
           <PlayerAvatar
             username={row.username}
             displayName={row.displayName}
-            userId={row.playerId}
             avatarUrl={row.avatarUrl}
             size="sm"
           />
@@ -301,6 +302,26 @@ function TopRow({
   );
 }
 
+async function seasonViewer(roster: LeaderboardRow[]): Promise<SeasonViewer> {
+  const user = await getCurrentUser();
+  if (!user) return { kind: "guest", registrationOpen: (await getSiteSettings()).registrationEnabled };
+  const player = roster.find((row) => row.playerId === user.id);
+  if (!player) return { kind: "spectator", username: user.username };
+  if (player.status === "finished") return { kind: "finished", username: user.username };
+  if (player.status !== "active") return { kind: "inactive" };
+
+  const [decision, roll, report, swap] = await Promise.all([
+    hasPendingDecision(player.id),
+    getOpenRoll(player.id),
+    getPendingCompletionForPlayer(player.id),
+    getPendingRerollForPlayer(player.id),
+  ]);
+  if (decision) return { kind: "decision" };
+  if (report || swap) return { kind: "review" };
+  if (roll && await getApprovedRerollForRoll(roll.id)) return { kind: "replacement" };
+  return roll?.game ? { kind: "game", title: roll.game.title } : { kind: "ready" };
+}
+
 export default async function HomePage() {
   const { t, locale } = await getT();
   const season = await getActiveSeason();
@@ -313,7 +334,10 @@ export default async function HomePage() {
     getMainBoard(season.id),
     getSeasonStats(season.id),
   ]);
-  const cells = board ? await getBoardCells(board.id) : [];
+  const [cells, viewer] = await Promise.all([
+    board ? getBoardCells(board.id) : [],
+    seasonViewer(top),
+  ]);
   const boardSize = cells.length || Math.max(40, ...top.map((r) => r.position + 1), 1);
 
   const sections = [
@@ -331,8 +355,9 @@ export default async function HomePage() {
       }).format(season.startedAt)
     : null;
 
-  const champion = top[0] ?? null;
-  const rest = top.slice(1, 5);
+  const ranked = top.filter((row) => row.status === "active" || row.status === "finished");
+  const champion = ranked[0] ?? null;
+  const rest = ranked.slice(1, 5);
 
   return (
     <PageContainer className="flex flex-col gap-8">
@@ -372,15 +397,10 @@ export default async function HomePage() {
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
-            <h1 className="font-display text-4xl uppercase tracking-wide text-amber sm:text-5xl">
-              {season.title}
-            </h1>
-            <Link href="/board" className="hud-btn hud-btn-primary inline-flex items-center gap-2">
-              {t.landing.toBoard}
-              <ArrowRightIcon className="h-3.5 w-3.5" aria-hidden />
-            </Link>
-          </div>
+          <h1 className="mt-4 font-display text-4xl uppercase tracking-wide text-amber [overflow-wrap:anywhere] sm:text-5xl">
+            {season.title}
+          </h1>
+          <SeasonActions viewer={viewer} slug={season.slug} t={t} />
 
           {season.startedAt ? (
             <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 font-mono text-sm text-dim">
@@ -440,7 +460,7 @@ export default async function HomePage() {
               <ArrowRightIcon className="h-3.5 w-3.5" aria-hidden />
             </Link>
           </header>
-          {top.length === 0 ? (
+          {ranked.length === 0 ? (
             <p className="font-mono text-sm uppercase tracking-widest text-dim">
               {t.landing.emptyTop}
             </p>

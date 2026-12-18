@@ -32,6 +32,7 @@ vi.mock("@/lib/modules/player/actions", () => ({
 type FormState = { ok?: string; error?: string; debug?: string };
 
 type FormProps = {
+  username: string;
   displayName: string | null;
   bio: string | null;
   avatarUrl: string | null;
@@ -50,6 +51,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const defaultUser: FormProps = {
+  username: "ada",
   displayName: "Ada",
   bio: "Hi there",
   avatarUrl: "",

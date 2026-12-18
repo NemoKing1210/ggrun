@@ -1,3 +1,4 @@
+import { format } from "@/lib/i18n/format";
 import Link from "next/link";
 import {
   UsersIcon,
@@ -193,7 +194,7 @@ export function SeasonCard({
                   </span>
                 )}
               </div>
-              <span className="font-mono text-xs text-dim">{stats.participants} {t.seasons.overview.statPlayers}</span>
+              <span className="font-mono text-xs text-dim">{format(t.seasons.card.participants, { count: stats.participants })}</span>
             </div>
           )}
 
@@ -242,7 +243,7 @@ export function SeasonCard({
                 <MapIcon className="size-3.5 text-dim shrink-0" aria-hidden />
                 <div className="min-w-0">
                   <div className="ammo-counter text-sm leading-none text-foreground">{stats.cells}</div>
-                  <div className="font-mono text-[10px] uppercase leading-none tracking-widest text-dim truncate">{t.seasons.card.cells.replace("{count}", "").trim()}</div>
+                  <div className="font-mono text-[10px] uppercase leading-none tracking-widest text-dim truncate">{t.seasons.card.cells}</div>
                 </div>
               </div>
               <div className="flex items-center gap-2 border border-dim/20 bg-raised/40 px-2.5 py-2 [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">

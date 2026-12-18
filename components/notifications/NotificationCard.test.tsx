@@ -76,6 +76,44 @@ describe("technical replacement notices", () => {
   });
 });
 
+describe("player HQ notifications", () => {
+  it.each(["en", "ru", "uk"] as const)("localizes pass and drop notices and links rejections to the current game in %s", (locale) => {
+    const dict = getDictionary(locale);
+    const card = (notice: BuiltNotification) => renderToStaticMarkup(
+      <I18nProvider locale={locale} t={dict}>
+        <NotificationCard item={item(notice)} unread />
+      </I18nProvider>,
+    );
+    for (const outcome of ["passed", "dropped"] as const) {
+      for (const kind of ["completion_requested", "completion_approved", "completion_rejected"] as const) {
+        const html = card(buildNotification(kind, { outcome, gameTitle: "Doom", adminNote: "Please retry" }));
+        expect(html).toContain(dict.notifications.reports[outcome]);
+        expect(html).toContain("Doom");
+        expect(html).toContain(dict.core.nav.dashboard);
+        expect(html).not.toMatch(/\{outcome\}|\bpassed\b|\bdropped\b/);
+        if (kind === "completion_rejected") {
+          expect(html).toContain("Please retry");
+          expect(html.match(/href="\/dashboard#hq-current-game"/g)).toHaveLength(2);
+        }
+      }
+    }
+    const reroll = card(buildNotification("reroll_approved"));
+    expect(reroll).toContain(dict.core.dashboard.rerollApprovedButton);
+    expect(reroll).not.toMatch(/дашборд|>Dashboard</i);
+  });
+
+  it("uses readable fallbacks for an old report without a game title or a recognized outcome", () => {
+    const dict = getDictionary("ru");
+    const notice = buildNotification("completion_approved", { outcome: "legacy" });
+    const html = renderToStaticMarkup(
+      <I18nProvider locale="ru" t={dict}><NotificationCard item={item(notice)} unread /></I18nProvider>,
+    );
+    expect(html).toContain(dict.notifications.reports.unknownGame);
+    expect(html).toContain(dict.notifications.reports.other);
+    expect(html).not.toMatch(/\{game\}|\{outcome\}|legacy/);
+  });
+});
+
 describe("NotificationCard", () => {
   it("keeps the card anchor and action links as siblings", () => {
     const html = render(

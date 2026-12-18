@@ -41,6 +41,13 @@ afterEach(() => {
 });
 
 describe("RegisterForm", () => {
+  it("explains roster approval and the public username before signup", () => {
+    renderForm();
+    expect(screen.getByText(t.core.auth.registerSubtitle)).toBeTruthy();
+    expect(screen.getByText(t.core.auth.usernameHint)).toBeTruthy();
+    expect(screen.getAllByText(t.core.auth.secureNote)).toHaveLength(1);
+  });
+
   it("renders the email and password fields with their browser validation contract", () => {
     renderForm();
     const email = document.querySelector<HTMLInputElement>('input[name="email"]')!;

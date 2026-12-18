@@ -4,12 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   QueryClient,
   QueryClientProvider,
-  keepPreviousData,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { MotionConfig, motion } from "framer-motion";
+import { UserIcon } from "@heroicons/react/24/outline";
 
+import type { Season } from "@/db/schema";
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import { FEED_FILTERS, matchesFeedFilter, type FeedFilterKey } from "@/lib/engine/feed/filters";
@@ -17,9 +18,8 @@ import { FadeSwitch } from "@/components/ui/motion";
 import { usePresence, useRealtime, useRealtimeConnects, useRealtimeEvent } from "@/components/realtime/realtime-provider";
 import { seasonRoom, type BoardEventBroadcast } from "@/lib/realtime/protocol";
 import { FeedTimelineView } from "./feed-timeline-view";
-import { isSerializedFeedRows, type SerializedFeedRow } from "./feed-wire";
-
-const FEED_LIMIT = 80;
+import { FEED_LIMIT, isSerializedFeedRows, type SerializedFeedRow } from "./feed-wire";
+import { concernsPlayer } from "./feed-turns";
 
 async function fetchFeed(seasonId: string, filter: FeedFilterKey): Promise<SerializedFeedRow[]> {
   const params = new URLSearchParams({
@@ -48,23 +48,33 @@ function localFilter(rows: SerializedFeedRow[], filter: FeedFilterKey): Serializ
 
 function FilterTabs({
   filter,
+  mine,
+  canFilterMine,
   onChange,
 }: {
   filter: FeedFilterKey;
-  onChange: (next: FeedFilterKey) => void;
+  mine: boolean;
+  canFilterMine: boolean;
+  onChange: (next: FeedFilterKey, mine: boolean) => void;
 }) {
   const { t } = useI18n();
   return (
-    <div className="hud-card mb-6 flex flex-wrap gap-2 p-3">
+    <div className="hud-card mb-3 flex flex-wrap gap-2 p-3">
+      {canFilterMine && (
+        <button type="button" aria-pressed={mine} onClick={() => onChange(filter, !mine)}
+          className={`hud-btn inline-flex min-h-10 items-center gap-2 text-sm ${mine ? "hud-btn-primary" : ""}`}>
+          <UserIcon className="size-4" aria-hidden />{t.feed.mine}
+        </button>
+      )}
       {FEED_FILTERS.map((key) => {
         const isActive = filter === key;
         return (
           <button
             key={key}
             type="button"
-            onClick={() => onChange(key)}
+            onClick={() => onChange(key, mine)}
             aria-pressed={isActive}
-            className={`relative border px-3 py-1.5 font-display text-xs uppercase tracking-widest transition [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${
+            className={`relative min-h-10 border px-3 py-1.5 font-display text-sm uppercase tracking-wide transition [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${
               isActive
                 ? "border-amber text-black"
                 : "border-dim/20 bg-raised text-dim hover:border-amber/40 hover:text-amber"
@@ -82,10 +92,10 @@ function FilterTabs({
           </button>
         );
       })}
-      {filter !== "all" ? (
+      {filter !== "all" || mine ? (
         <button
           type="button"
-          onClick={() => onChange("all")}
+          onClick={() => onChange("all", false)}
           className="ml-auto inline-flex items-center border border-dim/20 bg-raised px-3 py-1.5 font-mono text-[11px] uppercase tracking-widest text-dim hover:text-amber"
         >
           {t.feed.clearFilter} ×
@@ -95,17 +105,33 @@ function FilterTabs({
   );
 }
 
-function ExplorerInner({
-  seasonId,
-  initialRows,
-  initialFilter,
-}: {
+interface FeedExplorerProps {
   seasonId: string;
+  seasonSlug?: string;
+  status?: Season["status"];
+  viewerPlayerId?: string;
   initialRows: SerializedFeedRow[];
   initialFilter: FeedFilterKey;
-}) {
+  initialMine?: boolean;
+}
+
+function ExplorerInner({
+  seasonId, seasonSlug, status = "active", viewerPlayerId, initialRows, initialFilter, initialMine,
+}: FeedExplorerProps) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<FeedFilterKey>(initialFilter);
+  const [onlyMine, setOnlyMine] = useState(!!initialMine && !!viewerPlayerId);
+  const mine = onlyMine && !!viewerPlayerId;
+  function changeFilters(next: FeedFilterKey, personal: boolean) {
+    setFilter(next);
+    setOnlyMine(personal);
+    const url = new URL(window.location.href);
+    if (next === "all") url.searchParams.delete("filter");
+    else url.searchParams.set("filter", next);
+    if (personal) url.searchParams.set("mine", "1");
+    else url.searchParams.delete("mine");
+    window.history.replaceState(null, "", url);
+  }
   const queryClient = useQueryClient();
   const connects = useRealtimeConnects();
   const reconcileTimer = useRef<number | null>(null);
@@ -119,7 +145,7 @@ function ExplorerInner({
     // Scoped to the initial tab: a static value would seed every filter key
     // and, while fresh, suppress its fetch entirely.
     initialData: filter === initialFilter ? localFilter(initialRows, initialFilter) : undefined,
-    placeholderData: keepPreviousData,
+    placeholderData: () => localFilter(initialRows, filter),
     staleTime: 20_000,
     gcTime: 5 * 60_000,
     refetchInterval: 30_000,
@@ -132,6 +158,7 @@ function ExplorerInner({
   // entrance), then a debounced server refetch reconciles temp ids. Polling
   // above stays as the offline fallback.
   useRealtimeEvent(seasonRoom(seasonId), "board:event", (payload: BoardEventBroadcast) => {
+    if (payload.seasonId !== seasonId) return;
     const optimistic: SerializedFeedRow = {
       id: `live-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       seasonId: payload.seasonId,
@@ -170,6 +197,10 @@ function ExplorerInner({
     }, 2500);
   });
 
+  useRealtimeEvent(seasonRoom(seasonId), "board:sync", (payload) => {
+    if (payload.seasonId === seasonId) void queryClient.invalidateQueries({ queryKey: ["feed", seasonId] });
+  });
+
   // Reconnect: events written while offline never arrive over the socket.
   const lastConnectSeen = useRef(connects);
   useEffect(() => {
@@ -185,12 +216,13 @@ function ExplorerInner({
     [],
   );
 
-  const rows = data ?? [];
-  const hasAny = initialRows.length > 0 || rows.length > 0;
+  const filtered = data ?? localFilter(initialRows, filter);
+  const rows = mine ? filtered.filter((row) => concernsPlayer(row, viewerPlayerId)) : filtered;
+  const hasAny = initialRows.length > 0 || filtered.length > 0;
 
   return (
     <MotionConfig reducedMotion="user">
-      <FilterTabs filter={filter} onChange={setFilter} />
+      <FilterTabs filter={filter} mine={mine} canFilterMine={!!viewerPlayerId} onChange={changeFilters} />
 
       {/* sync rail: fetch state on the left, socket presence on the right */}
       <div className="mb-3 flex min-h-6 flex-wrap items-center gap-2" aria-live="polite">
@@ -223,7 +255,10 @@ function ExplorerInner({
             <span className="text-amber"> · {rows.length}</span>
           </span>
         ) : null}
-        <span className="ml-auto inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest">
+        {Math.max(initialRows.length, filtered.length) >= FEED_LIMIT && (
+          <span className="text-sm text-dim">{format(t.feed.window, { limit: FEED_LIMIT })}</span>
+        )}
+        {status === "active" && <span className="ml-auto inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest">
           <span
             className={`size-1.5 [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)] ${
               connected ? "animate-pulse bg-military" : "bg-danger"
@@ -236,11 +271,12 @@ function ExplorerInner({
           {connected && watchers !== null && watchers > 1 ? (
             <span className="text-dim">· {format(t.feed.watching, { count: String(watchers) })}</span>
           ) : null}
-        </span>
+        </span>}
       </div>
 
-      <FadeSwitch viewKey={filter}>
-        <FeedTimelineView rows={rows} hasAny={hasAny} onClearFilter={() => setFilter("all")} />
+      <FadeSwitch viewKey={`${filter}:${mine}`}>
+        <FeedTimelineView rows={rows} hasAny={hasAny} seasonSlug={seasonSlug}
+          closed={status === "archived" || status === "finished"} onClearFilter={() => changeFilters("all", false)} />
       </FadeSwitch>
     </MotionConfig>
   );
@@ -254,15 +290,7 @@ function ExplorerInner({
  * The server still renders the first paint — `initialRows` doubles as the
  * query's initial data, so mounting never refetches.
  */
-export function FeedExplorer({
-  seasonId,
-  initialRows,
-  initialFilter,
-}: {
-  seasonId: string;
-  initialRows: SerializedFeedRow[];
-  initialFilter: FeedFilterKey;
-}) {
+export function FeedExplorer(props: FeedExplorerProps) {
   const [client] = useState(
     () =>
       new QueryClient({
@@ -278,7 +306,7 @@ export function FeedExplorer({
   );
   return (
     <QueryClientProvider client={client}>
-      <ExplorerInner seasonId={seasonId} initialRows={initialRows} initialFilter={initialFilter} />
+      <ExplorerInner {...props} />
     </QueryClientProvider>
   );
 }

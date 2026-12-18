@@ -141,15 +141,27 @@ describe("BoardView stats", () => {
     expect(screen.getByText("1/1")).toBeTruthy();
   });
 
+  it("keeps the first finisher ahead of a player with a higher balance", () => {
+    renderBoard({
+      players: [
+        player({ username: "ada", displayName: "Ada", position: 2, status: "finished" }),
+        player({ username: "bob", displayName: "Bob", position: 2, balancePoints: 120 }),
+      ],
+    });
+    const stats = screen.getByRole("region", { name: t.board.stats.title });
+    expect(stats.textContent).toContain("Ada");
+    expect(stats.textContent).not.toContain("Bob");
+  });
+
   it("shows the leader by furthest cell, then points", () => {
     renderBoard({
       players: [
-        player({ username: "ada", displayName: "Ada", position: 1, balancePoints: 90 }),
         player({ username: "bob", displayName: "Bob", position: 1, balancePoints: 120 }),
+        player({ username: "ada", displayName: "Ada", position: 1, balancePoints: 90 }),
         player({ username: "cid", displayName: "Cid", position: 0, balancePoints: 500 }),
       ],
     });
-    expect(screen.getAllByText("Bob").length).toBeGreaterThan(0);
+    expect(screen.getByRole("region", { name: t.board.stats.title }).textContent).toContain("Bob");
   });
 
   it("falls back to the no-leader dash with no players", () => {

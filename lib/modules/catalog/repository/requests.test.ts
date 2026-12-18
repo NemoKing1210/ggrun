@@ -1,10 +1,33 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { completionRequests, tacticalStops } from "@/db/schema";
-import { createCompletionRequest } from "./requests";
+import { createCompletionRequest, getRejectedCompletionForRoll } from "./requests";
 
-const db = vi.hoisted(() => ({ insert: vi.fn() }));
+const db = vi.hoisted(() => ({ insert: vi.fn(), select: vi.fn() }));
 vi.mock("@/lib/infrastructure/db", () => ({ db }));
+
+describe("getRejectedCompletionForRoll", () => {
+  const report = {
+    id: "request-7", gameRollId: "roll-1", outcome: "passed", reason: "Final credits", rating: 9,
+    adminNote: "Please add the recording",
+  };
+  function latest(row?: Record<string, unknown>) {
+    db.select.mockReturnValueOnce({
+      from: vi.fn().mockReturnThis(), where: vi.fn().mockReturnThis(), orderBy: vi.fn().mockReturnThis(),
+      limit: async () => row ? [row] : [],
+    });
+  }
+
+  it("returns the judge's feedback and editable fields for a rejected report", async () => {
+    latest({ ...report, status: "rejected" });
+    await expect(getRejectedCompletionForRoll("roll-1")).resolves.toEqual(report);
+  });
+
+  it.each(["pending", "approved", undefined])("does not revive an old refusal if the latest report is %s", async (status) => {
+    latest(status ? { ...report, status } : undefined);
+    await expect(getRejectedCompletionForRoll("roll-1")).resolves.toBeNull();
+  });
+});
 
 describe("createCompletionRequest", () => {
   const request = {

@@ -13,6 +13,8 @@ export const seasons = {
     rules: "Rules",
   },
   overview: {
+    mainBoard: "Main board",
+    moreCells: "{count} more",
     seasonInfoTitle: "Season info",
     statsTitle: "Stats",
     topPlayersTitle: "Top players",
@@ -33,7 +35,7 @@ export const seasons = {
     backToArchive: "All seasons",
     currentBadge: "Current",
   },
-  archiveKicker: "{count} seasons",
+  archiveKicker: "Seasons · {count}",
   statsBar: {
     total: "Total seasons",
     active: "Active",
@@ -61,10 +63,10 @@ export const seasons = {
     archived: "Archived",
   },
   card: {
-    participants: "{count} players",
+    participants: "Players · {count}",
     duration: "Duration",
-    cells: "{count} cells",
-    moves: "{count} moves",
+    cells: "Cells",
+    moves: "Moves · {count}",
     topPlayer: "Leader",
     noLeader: "—",
     viewSeason: "Open season",

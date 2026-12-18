@@ -31,6 +31,7 @@ import { format } from "@/lib/i18n/format";
 type LinkRow = { network: string; url: string };
 
 type Props = {
+  username: string;
   displayName: string | null;
   bio: string | null;
   avatarUrl: string | null;
@@ -65,6 +66,7 @@ function readAsDataUrl(file: File): Promise<string> {
 type CropTarget = "avatar" | "banner";
 
 export function SettingsForm({
+  username,
   displayName,
   bio,
   avatarUrl,
@@ -267,7 +269,7 @@ export function SettingsForm({
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={avatar} alt="" className="size-full object-cover" />
                 ) : (
-                  <AvatarFallback seed={displayName ?? name} name={name || displayName || "?"} className="size-full" emojiClassName="text-5xl" />
+                  <AvatarFallback seed={username} name={name || displayName || "?"} className="size-full" emojiClassName="text-5xl" />
                 )}
               </div>
               <input

@@ -83,16 +83,11 @@ describe("InlineGameCarousel", () => {
     expect(screen.getByText("IDLE")).toBeTruthy();
   });
 
-  it("does not count the rail's repeated artwork as additional games", () => {
-    renderCarousel({ games: [game(), game({ title: "Quake" }), game({ title: "Hexen" })] });
-    expect(screen.getByText("3 titles")).toBeTruthy();
-  });
-
-  it("keeps large catalogs at their own size", () => {
-    renderCarousel({
-      games: Array.from({ length: 8 }, (_, i) => game({ title: `G${i}` })),
-    });
-    expect(screen.getByText("8 titles")).toBeTruthy();
+  it.each([3, 8, 21])("identifies %i decorative titles as a catalog preview, without implying a pool size", (n) => {
+    renderCarousel({ games: Array.from({ length: n }, (_, i) => game({ title: `G${i}` })) });
+    expect(screen.getByText(t.core.dashboard.catalogPreview)).toBeTruthy();
+    expect(screen.queryByText(/\d+ titles/)).toBeNull();
+    expect(screen.queryAllByRole("img")).toHaveLength(0);
   });
 
   it("renders a cover image per card and repeats the pool for the long scroll", () => {

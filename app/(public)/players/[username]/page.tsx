@@ -24,7 +24,8 @@ import { db } from "@/lib/infrastructure/db";
 import { getCurrentUser } from "@/lib/infrastructure/auth/session";
 import { parseSeasonConfig } from "@/lib/modules/game/service/helpers";
 import { canInspectPeer } from "@/lib/modules/iee/peer-access";
-import { gameRolls, seasonPlayers, seasons, users } from "@/db/schema";
+import { PlayerTime } from "@/components/ui/PlayerTime";
+import { gameRolls, moves, seasonPlayers, seasons, users } from "@/db/schema";
 import { getOpenRoll } from "@/lib/modules/catalog/repository";
 import {
   getPlayerMoves,
@@ -66,7 +67,10 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
 
   const [participations, rollStats, activeSeason, viewer] = await Promise.all([
     db
-      .select({ sp: seasonPlayers, season: seasons })
+      .select({
+        sp: seasonPlayers, season: seasons,
+        moveCount: db.$count(moves, eq(moves.seasonPlayerId, seasonPlayers.id)),
+      })
       .from(seasonPlayers)
       .innerJoin(seasons, eq(seasons.id, seasonPlayers.seasonId))
       .where(and(eq(seasonPlayers.playerId, user.id), ne(seasons.status, "draft")))
@@ -107,15 +111,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
       year: "numeric",
     },
   );
-  const moveFmt = new Intl.DateTimeFormat(
-    locale === "en" ? "en-US" : locale === "uk" ? "uk-UA" : "ru-RU",
-    {
-      day: "numeric",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    },
-  );
+  const totalMoves = participations.reduce((sum, row) => sum + row.moveCount, 0);
 
   const links = Array.isArray(user.links)
     ? (user.links as Array<{ network: string; url: string }>)
@@ -169,7 +165,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
           <div className="absolute right-3 top-3 hidden sm:flex">
             <span className="border border-amber/30 bg-[#111110] px-2 py-1 font-mono text-[11px] uppercase tracking-widest text-amber">
               {format(t.profile.hero.seasonsCount, { count: participations.length })} •{" "}
-              {format(t.profile.hero.movesCount, { count: recentMoves.length })}
+              {format(t.profile.hero.movesCount, { count: totalMoves })}
             </span>
           </div>
           <div className="hazard-tape absolute inset-x-0 bottom-0 opacity-90" aria-hidden />
@@ -186,7 +182,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                   <img src={user.avatarUrl} alt="" className="size-20 object-cover sm:size-24" />
                 ) : (
                   <AvatarFallback
-                    seed={user.id}
+                    seed={user.username}
                     name={displayName}
                     className="size-20 sm:size-24"
                     emojiClassName="text-4xl sm:text-5xl"
@@ -202,7 +198,6 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                 </h1>
                 <span className="font-mono text-sm text-dim">@{user.username}</span>
                 {isBotUsername(user.username) ? <BotBadge label={t.core.common.bot} /> : null}
-                {user.displayName && user.displayName !== user.username ? null : null}
               </div>
 
               {user.bio ? (
@@ -244,7 +239,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                 </span>
                 <span className="inline-flex items-center gap-1.5 border border-dim/15 bg-raised px-2 py-1">
                   <StarIcon className="h-3 w-3 text-amber" aria-hidden />
-                  {user.role}
+                  {t.admin.users.roles[user.role]}
                 </span>
                 {activeSeason ? (
                   <Link
@@ -287,7 +282,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                       }}
                     />
                     <span className="font-mono text-[11px] uppercase tracking-widest text-dim">
-                      rerolls {activeParticipation.rerollsUsed}
+                      {format(t.profile.route.usedRerolls, { count: activeParticipation.rerollsUsed })}
                     </span>
                     <StatusBadge
                       kind="player"
@@ -388,7 +383,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                   {t.profile.hero.noActiveRun}
                 </p>
                 <p className="mt-1 font-mono text-[11px] text-dim/60">
-                  {totalRolls} rolls total • {participations.length} seasons
+                  {format(t.profile.route.totalGames, { count: totalRolls })}
                 </p>
               </div>
             )}
@@ -402,14 +397,14 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
 
       {/* roll stats */}
       <section className="mt-6">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display flex items-center gap-2 text-sm uppercase tracking-widest text-dim">
             <ChartBarIcon className="h-4 w-4 text-amber" aria-hidden />
-            {totalRolls} rolls
+            {format(t.profile.route.totalGames, { count: totalRolls })}
           </h2>
           <div className="flex items-center gap-3">
             <span className="font-mono text-[11px] uppercase tracking-widest text-dim">
-              {participations.length} seasons • {recentMoves.length} moves
+              {format(t.profile.hero.seasonsCount, { count: participations.length })} · {format(t.profile.hero.movesCount, { count: totalMoves })}
             </span>
             <Link
               href={`/players/${user.username}/games`}
@@ -548,7 +543,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                           label={t.core.playerStatuses[sp.status]}
                         />
                         <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-dim">
-                          rerolls {sp.rerollsUsed}
+                          {format(t.profile.route.usedRerolls, { count: sp.rerollsUsed })}
                           <ArrowRightIcon
                             className="size-3 text-dim transition-all group-hover:translate-x-0.5 group-hover:text-amber"
                             aria-hidden
@@ -599,25 +594,20 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                           <span className="ammo-counter text-amber">{move.toPosition}</span>
                           {move.cellLandedType ? (
                             <Badge variant="sky" size="sm" className="ml-2 align-middle">
-                              {move.cellLandedType}
+                              {t.core.cellTypes[move.cellLandedType]}
                             </Badge>
                           ) : null}
                         </span>
-                        <time
-                          dateTime={move.createdAt.toISOString()}
-                          className="shrink-0 font-mono text-[11px] text-dim"
-                        >
-                          {moveFmt.format(move.createdAt)}
-                        </time>
+                        <PlayerTime at={move.createdAt.toISOString()} className="shrink-0 font-mono text-xs text-dim" />
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center gap-1 border border-amber/20 bg-amber/10 px-2 py-0.5 font-mono text-xs text-amber">
                           {move.diceResults.join(" + ")}{" "}
                           <span className="text-dim/60">{t.profile.diceLabel}</span>
                         </span>
-                        <span className="font-mono text-[11px] text-dim">
-                          ID {move.id.slice(0, 8)}…
-                        </span>
+                        <Link className="text-sm text-amber hover:underline" href={`/board?cell=${move.toPosition}#adventure-map`}>
+                          {t.profile.memory.openMap}
+                        </Link>
                       </div>
                     </div>
                   </li>
@@ -628,7 +618,7 @@ export default async function PlayerProfilePage({ params, searchParams }: Params
                   href="/board"
                   className="inline-flex border border-dim/20 px-3 py-1.5 font-mono text-[11px] uppercase tracking-widest text-dim hover:border-amber/40 hover:text-amber"
                 >
-                  View board <ArrowRightIcon className="size-3.5" aria-hidden />
+                  {t.seasons.overview.viewBoard} <ArrowRightIcon className="size-3.5" aria-hidden />
                 </Link>
               </div>
             </div>

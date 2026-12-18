@@ -126,7 +126,7 @@ export function EventWheel({ wheel, theme, earnsStop }: {
 
   return (
     <>
-      <button type="button" className="hud-card hud-lift flex w-full min-w-0 items-center gap-3 p-3 text-left"
+      <button id="hq-event-wheel" type="button" className="hud-card scroll-mt-24 hud-lift flex w-full min-w-0 items-center gap-3 p-3 text-left"
         onClick={launch} aria-label={labels.title} aria-describedby={statusId} aria-haspopup="dialog">
         <span className="w-14 shrink-0"><Rotor options={wheel.options} /></span>
         <span className="grid min-w-0 flex-1 gap-1">

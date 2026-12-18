@@ -40,6 +40,7 @@ type Props = Omit<AdventureMapProps, "cells" | "compact"> & {
   demo?: { position: number; balancePoints: number; via?: number; move: (position: number, via?: number) => void };
 };
 
+const HINT_SEEN = "ggrun.board.hintSeen";
 const scales: Scale[] = ["overview", "standard", "large"];
 const nameOf = (player: AdventurePlayer) => player.displayName || player.username;
 const place = ({ x, y }: Station) => ({ left: x, top: y });
@@ -102,6 +103,20 @@ export function RouteField({
   const [chosenScale, setScale] = useState<Scale>();
   const [showLandings, setShowLandings] = useState(true);
   const [showPortals, setShowPortals] = useState(false);
+  const canShowHint = !!workspace && !demo;
+  const [showHint, setShowHint] = useState(false);
+  useEffect(() => {
+    if (!canShowHint) return;
+    try {
+      setShowHint(!localStorage.getItem(HINT_SEEN));
+    } catch { /* Storage is optional. */ }
+  }, [canShowHint]);
+  function dismissHint() {
+    setShowHint(false);
+    try {
+      localStorage.setItem(HINT_SEEN, "1");
+    } catch { /* Keep it dismissed for this visit. */ }
+  }
   const [picking, setPicking] = useState(false);
   const [watchId, setWatchId] = useState<string>();
   const [linked, setLinked] = useState(initialPosition);
@@ -368,8 +383,11 @@ export function RouteField({
             {nameOf(p)} · #{p.position}{workspace && p.currentGame?.title && ` · ${p.currentGame.title}`}
           </option>)}
         </Select>
-        {self && <button className={styles.tool} type="button" title={a.locate} aria-label={a.locate}
-          onClick={() => follow(self.seasonPlayerId)}><ViewfinderCircleIcon /></button>}
+        {self && <button className={`${styles.tool} ${styles.locate}`} type="button" title={a.locate} aria-label={f.findMe}
+          onClick={() => {
+            follow(self.seasonPlayerId);
+            if (scale === "overview") setScale("standard");
+          }}><ViewfinderCircleIcon /><span>{f.findMe}</span></button>}
       </div>}
       {workspace && <div className={styles.actions}>
         {workspace.report && <button type="button" aria-haspopup="dialog" className={styles.tool}
@@ -391,6 +409,14 @@ export function RouteField({
       style={layout.tile ? { "--tile-h": `${layout.tile}px` } as CSSProperties : undefined}
       onKeyDown={(e) => { if (e.key === "Escape") setPicking(false); }}>
       {workspace?.renderBar ? workspace.renderBar(controls) : controls}
+      {showHint && !picking && target === null && !journey && (
+        <div className={styles.firstVisit}>
+          <span>{f.firstVisit}</span>
+          <button type="button" aria-label={t.core.dashboard.close} onClick={dismissHint}>
+            <XMarkIcon className="size-5" aria-hidden />
+          </button>
+        </div>
+      )}
       {picking ? <p className={styles.hint} role="status">{f.hint}</p> : target !== null &&
         <GoalSummary goal={target} plan={plan} clear={() => setGoal(null)} locate={() => locate(target)} />}
       {lane && fork && rejoin && <div className="border-t border-sky-300/30 bg-sky-950/30 px-3 py-2">

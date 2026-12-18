@@ -11,7 +11,6 @@ import { AvatarWithPresence } from "@/components/ui/Presence";
 import { AvatarFallback } from "@/components/ui/AvatarFallback";
 import {
   ArrowsRightLeftIcon,
-  ArrowRightIcon,
   BoltIcon,
   CheckCircleIcon,
   ClockIcon,
@@ -29,6 +28,8 @@ import {
   XCircleIcon,
   SparklesIcon,
 } from "@heroicons/react/24/outline";
+import { usePlayerTimeZone } from "@/lib/shared/ui/use-player-time-zone";
+import { groupTurns, payloadOf } from "./feed-turns";
 import type { SerializedFeedRow } from "./feed-wire";
 
 const dateLocales: Record<Locale, string> = {
@@ -37,11 +38,6 @@ const dateLocales: Record<Locale, string> = {
   uk: "uk-UA",
 };
 
-function payloadOf(entry: SerializedFeedRow): Record<string, unknown> {
-  if (entry.payload && typeof entry.payload === "object")
-    return entry.payload as Record<string, unknown>;
-  return {};
-}
 function str(v: unknown): string | null {
   return typeof v === "string" && v.length > 0 ? v : null;
 }
@@ -112,81 +108,75 @@ function namesIn(value: unknown, locale: Locale): string[] {
 function eventMeta(type: string): {
   variant: Variant;
   Icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
-  label: string;
 } {
   switch (type) {
     case "game_rolled":
     case "game_rerolled":
     case "reroll_requested":
-      return { variant: "amber", Icon: CubeIcon, label: type };
+      return { variant: "amber", Icon: CubeIcon };
     case "game_postponed":
-      return { variant: "amber", Icon: ClockIcon, label: type };
+      return { variant: "amber", Icon: ClockIcon };
     case "game_passed":
-      return { variant: "military", Icon: CheckCircleIcon, label: type };
+      return { variant: "military", Icon: CheckCircleIcon };
     case "game_dropped":
-      return { variant: "danger", Icon: XCircleIcon, label: type };
+      return { variant: "danger", Icon: XCircleIcon };
     case "moved":
     case "moved_out_of_turn":
-      return { variant: "sky", Icon: ArrowsRightLeftIcon, label: type };
+      return { variant: "sky", Icon: ArrowsRightLeftIcon };
     case "player_joined":
-      return { variant: "violet", Icon: UserPlusIcon, label: type };
+      return { variant: "violet", Icon: UserPlusIcon };
     case "player_left":
-      return { variant: "danger", Icon: UserMinusIcon, label: type };
+      return { variant: "danger", Icon: UserMinusIcon };
     case "player_finished":
-      return { variant: "amber", Icon: TrophyIcon, label: type };
+      return { variant: "amber", Icon: TrophyIcon };
+    case "season_reset":
     case "season_started":
-      return { variant: "amber", Icon: FlagIcon, label: type };
+      return { variant: "amber", Icon: FlagIcon };
     case "admin_adjustment":
-      return { variant: "dim", Icon: WrenchScrewdriverIcon, label: type };
+      return { variant: "dim", Icon: WrenchScrewdriverIcon };
+    case "completion_requested":
+      return { variant: "sky", Icon: ClockIcon };
+    case "completion_rejected":
     case "reroll_rejected":
-      return { variant: "danger", Icon: XCircleIcon, label: type };
+      return { variant: "danger", Icon: XCircleIcon };
+    case "completion_approved":
     case "reroll_approved":
-      return { variant: "military", Icon: CheckCircleIcon, label: type };
+      return { variant: "military", Icon: CheckCircleIcon };
     case "item_granted":
-      return { variant: "military", Icon: GiftIcon, label: type };
+      return { variant: "military", Icon: GiftIcon };
     case "item_used":
-      return { variant: "amber", Icon: BoltIcon, label: type };
+      return { variant: "amber", Icon: BoltIcon };
     case "item_moved":
-      return { variant: "amber", Icon: ArrowsRightLeftIcon, label: type };
+      return { variant: "amber", Icon: ArrowsRightLeftIcon };
     case "intercepted":
-      return { variant: "sky", Icon: ShieldCheckIcon, label: type };
+      return { variant: "sky", Icon: ShieldCheckIcon };
     case "decision_made":
-      return { variant: "amber", Icon: ScaleIcon, label: type };
+      return { variant: "amber", Icon: ScaleIcon };
     case "object_placed":
-      return { variant: "amber", Icon: MapPinIcon, label: type };
+      return { variant: "amber", Icon: MapPinIcon };
     case "object_triggered":
-      return { variant: "danger", Icon: MapPinIcon, label: type };
+      return { variant: "danger", Icon: MapPinIcon };
     case "item_expired":
     case "item_revoked":
-      return { variant: "dim", Icon: XCircleIcon, label: type };
+      return { variant: "dim", Icon: XCircleIcon };
     case "effect_applied":
-      return { variant: "violet", Icon: SparklesIcon, label: type };
+      return { variant: "violet", Icon: SparklesIcon };
     case "effect_expired":
     case "effect_cleansed":
     case "effect_revoked":
-      return { variant: "dim", Icon: SparklesIcon, label: type };
+      return { variant: "dim", Icon: SparklesIcon };
     case "event_assigned":
-      return { variant: "sky", Icon: FlagIcon, label: type };
+      return { variant: "sky", Icon: FlagIcon };
     case "event_submitted":
-      return { variant: "amber", Icon: FlagIcon, label: type };
+      return { variant: "amber", Icon: FlagIcon };
     case "event_approved":
-      return { variant: "military", Icon: CheckCircleIcon, label: type };
+      return { variant: "military", Icon: CheckCircleIcon };
     case "event_rejected":
-      return { variant: "danger", Icon: XCircleIcon, label: type };
+      return { variant: "danger", Icon: XCircleIcon };
     default:
-      return { variant: "neutral", Icon: SparklesIcon, label: type };
+      return { variant: "neutral", Icon: SparklesIcon };
   }
 }
-
-const variantStyles: Record<Variant, string> = {
-  amber: "border-amber bg-amber text-black",
-  military: "border-military bg-military text-black",
-  danger: "border-danger bg-danger text-white",
-  sky: "border-sky-400 bg-sky-500 text-black",
-  violet: "border-violet-400 bg-violet-500 text-white",
-  dim: "border-dim/30 bg-raised text-dim",
-  neutral: "border-dim/20 bg-raised text-dim",
-};
 
 const dotStyles: Record<Variant, string> = {
   amber: "bg-amber border-amber shadow-[0_0_8px_rgba(242,169,0,0.5)]",
@@ -198,11 +188,42 @@ const dotStyles: Record<Variant, string> = {
   neutral: "bg-dim border-dim/40",
 };
 
+function profilePath(username: string, run?: string) {
+  const path = `/players/${encodeURIComponent(username)}`;
+  return run ? `${path}?run=${encodeURIComponent(run)}#season-memory` : path;
+}
+
+function Destination({ position, board, label }: { position: number | null; board: string; label: string }) {
+  if (position === null || !Number.isInteger(position) || position < 0) return <>?</>;
+  return (
+    <Link href={`${board}?cell=${position}#adventure-map`} prefetch={false}
+      aria-label={format(label, { cell: position })} title={format(label, { cell: position })}
+      className="ammo-counter inline-flex min-h-8 items-center gap-1 px-1 font-bold text-amber underline underline-offset-2">
+      {position}<MapPinIcon className="size-4" aria-hidden />
+    </Link>
+  );
+}
+
+function Movement({ move, t, board }: { move: SerializedFeedRow; t: Dictionary["feed"]; board: string }) {
+  const p = payloadOf(move);
+  const stoppedAt = num(p.stoppedAt);
+  return (
+    <>
+      {format(t.actions.movedFrom, { from: num(p.from) ?? "?" })}
+      <Destination board={board} position={num(p.to)} label={t.openCell} />
+      {stoppedAt != null && format(t.actions.stoppedAt, { position: stoppedAt })}
+      {p.bypassed === true && t.actions.bypassed}
+    </>
+  );
+}
+
 function PlayerLink({
   entry,
   fallback,
   botLabel,
+  run,
 }: {
+  run?: string;
   entry: SerializedFeedRow;
   fallback: string;
   botLabel: string;
@@ -213,7 +234,7 @@ function PlayerLink({
   if (username) {
     return (
       <>
-        <Link href={`/players/${username}`} className="font-semibold text-amber hover:underline">
+        <Link href={profilePath(username, run)} className="font-semibold text-amber hover:underline">
           {name}
         </Link>
         {bot ? <BotBadge label={botLabel} className="ml-1.5 align-middle" /> : null}
@@ -233,7 +254,11 @@ function EventLine({
   t,
   dict,
   locale,
+  board,
+  run,
 }: {
+  board: string;
+  run?: string;
   entry: SerializedFeedRow;
   t: Dictionary["feed"];
   dict: Dictionary;
@@ -242,6 +267,7 @@ function EventLine({
   const p = payloadOf(entry);
   const dice = diceStr(p);
   const diceSuffix = dice ? ` ${format(t.diceSuffix, { dice })}` : null;
+  const player = <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} run={run} />;
   switch (entry.eventType) {
     case "game_rolled": {
       const title = str(p.title) ?? t.unknownTitle;
@@ -254,7 +280,7 @@ function EventLine({
             : format(t.actions.rolled, { title });
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {line}
         </>
       );
@@ -270,7 +296,7 @@ function EventLine({
       if (key && !technical) {
         return (
           <>
-            <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+            {player}
             {t.actions.rerolledWith}
             <span className="font-bold text-amber">{entryName(p, key, locale)}</span>
             {into}
@@ -280,7 +306,7 @@ function EventLine({
       }
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {technical || choosing !== null ? (
             <>
               {technical ? t.actions.technicalReplaced : t.actions.rerolledBare}
@@ -301,7 +327,7 @@ function EventLine({
       const next = str(p.newTitle);
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {format(t.actions.postponed, { title: str(p.title) ?? t.unknownTitle })}
           <span className="font-bold text-amber">{entryName(p, key, locale)}</span>
           {roll !== null ? format(t.actions.postponedBack, { roll: String(roll) }) : null}
@@ -327,7 +353,7 @@ function EventLine({
       const reason = technical || entry.eventType === "reroll_approved" ? null : str(p.reason);
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {label}
           {reason && format(t.actions.rerollReason, { reason })}
         </>
@@ -336,7 +362,7 @@ function EventLine({
     case "game_passed":
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {t.actions.passed}
           {diceSuffix}
           {p.maxDifficulty === true && <span className="ml-2 text-amber">{dict.core.common.maxDifficulty}</span>}
@@ -345,27 +371,14 @@ function EventLine({
     case "game_dropped":
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {t.actions.dropped}
           {diceSuffix}
           {p.maxDifficulty === true && <span className="ml-2 text-amber">{dict.core.common.maxDifficulty}</span>}
         </>
       );
-    case "moved": {
-      const from = num(p.from);
-      const to = num(p.to);
-      const stoppedAt = num(p.stoppedAt);
-      return (
-        <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
-          {format(t.actions.movedFrom, { from: from ?? "?" })}
-          <span className="ammo-counter font-bold text-amber">{to ?? "?"}</span>
-          {stoppedAt != null && format(t.actions.stoppedAt, { position: stoppedAt })}
-          {p.bypassed === true && t.actions.bypassed}
-          {diceSuffix}
-        </>
-      );
-    }
+    case "moved":
+      return <>{player}<Movement move={entry} t={t} board={board} />{diceSuffix}</>;
     case "moved_out_of_turn": {
       // An item or effect moved them (spec §7.3); the entry is named where the season reveals it.
       const from = num(p.from);
@@ -373,33 +386,41 @@ function EventLine({
       const key = str(p.key);
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {format(t.actions.movedOutOfTurn, { from: from ?? "?" })}
-          <span className="ammo-counter font-bold text-amber">{to ?? "?"}</span>
+          <Destination board={board} position={to} label={t.openCell} />
           {key ? format(t.actions.movedBy, { name: entryName(p, key, locale) }) : null}
         </>
       );
     }
     case "season_started":
       return <>{t.seasonStarted}</>;
+    case "season_reset":
+      return <>{t.seasonReset}</>;
+    case "completion_requested":
+      return <>{player}{t.actions.completionRequested}</>;
+    case "completion_approved":
+      return <>{player}{t.actions.completionApproved}</>;
+    case "completion_rejected":
+      return <>{player}{t.actions.completionRejected}</>;
     case "player_joined":
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {t.actions.joined}
         </>
       );
     case "player_left":
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {t.actions.left}
         </>
       );
     case "player_finished":
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           <span className="font-bold text-amber-300">{t.actions.finished}</span>
         </>
       );
@@ -409,7 +430,7 @@ function EventLine({
       const cursed = p.polarity === "negative";
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {cursed ? t.actions.itemCursed : t.actions.itemGranted}
           <span className={`font-bold ${cursed ? "text-danger" : "text-military"}`}>{entryName(p, key, locale)}</span>
         </>
@@ -422,14 +443,14 @@ function EventLine({
       const reacted = reactionText(p.reaction, t.actions);
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {t.actions.itemUsed}
           <span className="font-bold text-amber">{entryName(p, key, locale)}</span>
           {reacted ? <span className="font-mono text-xs text-dim">{reacted}</span> : null}
           {target ? (
             <>
               {t.actions.itemUsedOn}
-              <Link href={`/players/${target}`} className="font-bold text-amber hover:underline">
+              <Link href={profilePath(target, run)} className="font-bold text-amber hover:underline">
                 {target}
               </Link>
               {isBotUsername(target) ? (
@@ -457,13 +478,13 @@ function EventLine({
               : t.actions.itemReceivedFrom;
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {verb}
           <span className="font-bold text-military">{key ? entryName(p, key, locale) : t.actions.itemUnnamed}</span>
           {from ? (
             <>
               {fromWord}
-              <Link href={`/players/${from}`} className="font-bold text-amber hover:underline">
+              <Link href={profilePath(from, run)} className="font-bold text-amber hover:underline">
                 {from}
               </Link>
               {isBotUsername(from) ? <BotBadge label={dict.core.common.bot} className="ml-1.5 align-middle" /> : null}
@@ -489,14 +510,14 @@ function EventLine({
               : words.blocked;
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {words.lead}
           <span className="font-bold text-sky-400">{entryName(p, key, locale)}</span>
           {how}
           {from ? (
             <>
               {words.from}
-              <Link href={`/players/${from}`} className="font-bold text-amber hover:underline">
+              <Link href={profilePath(from, run)} className="font-bold text-amber hover:underline">
                 {from}
               </Link>
               {isBotUsername(from) ? <BotBadge label={dict.core.common.bot} className="ml-1.5 align-middle" /> : null}
@@ -510,7 +531,7 @@ function EventLine({
       const words = t.actions.object;
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {words.placed}
           <span className="font-bold text-amber">{entryName(p, str(p.itemKey), locale)}</span>
           {format(words.placedOn, { cell: String(p.cell ?? "?") })}
@@ -524,7 +545,7 @@ function EventLine({
       const extended = Number(p.extended ?? 0);
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {words.entered}
           <span className="font-bold text-danger">{entryName(p, str(p.itemKey), locale)}</span>
           {format(words.enteredOn, { cell: String(p.cell ?? "?") })}
@@ -535,7 +556,7 @@ function EventLine({
           {owner ? (
             <>
               {words.owner}
-              <Link href={`/players/${owner}`} className="font-bold text-amber hover:underline">
+              <Link href={profilePath(owner, run)} className="font-bold text-amber hover:underline">
                 {owner}
               </Link>
               {words.ownerEnd}
@@ -559,7 +580,7 @@ function EventLine({
         ));
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {words.lead}
           <span className="font-bold text-amber">{entryName(p, str(p.key), locale)}</span>
           {p.option === "retain" ? (
@@ -596,7 +617,7 @@ function EventLine({
       const shed = p.character === "penalty";
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {shed ? t.actions.effectExpired : t.actions.itemExpired}
           <span className="text-dim">{entryName(p, key, locale)}</span>
         </>
@@ -607,7 +628,7 @@ function EventLine({
       const refreshed = p.refreshed === true;
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {refreshed ? t.actions.effectRefreshed : t.actions.effectApplied}
           <span className="font-bold text-violet-400">{entryName(p, key, locale)}</span>
         </>
@@ -619,7 +640,7 @@ function EventLine({
       const key = str(p.effectKey);
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {entry.eventType === "effect_expired"
             ? t.actions.effectExpired
             : t.actions.effectCleansed}
@@ -642,7 +663,7 @@ function EventLine({
               : t.actions.eventRejected;
       return (
         <>
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {verb}
           <span className="font-bold text-sky-400">{title}</span>
         </>
@@ -653,7 +674,7 @@ function EventLine({
       return (
         <>
           {t.adminAdjustmentPrefix}
-          <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
+          {player}
           {reason ? format(t.adminAdjustmentReason, { reason }) : null}
         </>
       );
@@ -663,13 +684,13 @@ function EventLine({
   }
 }
 
-function Avatar({ entry, fallback }: { entry: SerializedFeedRow; fallback: string }) {
+function Avatar({ entry, fallback, run }: { entry: SerializedFeedRow; fallback: string; run?: string }) {
   const name = entry.displayName ?? entry.username ?? fallback;
   const inner = entry.avatarUrl ? (
     // eslint-disable-next-line @next/next/no-img-element
     <img
       src={entry.avatarUrl}
-      alt=""
+      alt={name}
       loading="lazy"
       decoding="async"
       className="size-8 object-cover"
@@ -682,7 +703,7 @@ function Avatar({ entry, fallback }: { entry: SerializedFeedRow; fallback: strin
       emojiClassName="text-base"
     />
   );
-  const href = entry.username ? `/players/${entry.username}` : null;
+  const href = entry.username ? profilePath(entry.username, run) : null;
   return (
     <AvatarWithPresence lastSeenAt={entry.lastSeenAt} size="sm" href={href}>
       {inner}
@@ -690,21 +711,7 @@ function Avatar({ entry, fallback }: { entry: SerializedFeedRow; fallback: strin
   );
 }
 
-function DaySeparator({ date, t, locale }: { date: Date; t: Dictionary["feed"]; locale: Locale }) {
-  const now = new Date();
-  const isToday = date.toDateString() === now.toDateString();
-  const y = new Date(now);
-  y.setDate(y.getDate() - 1);
-  const isYesterday = date.toDateString() === y.toDateString();
-  let label: string;
-  if (isToday) label = t.today ?? "Today";
-  else if (isYesterday) label = t.yesterday ?? "Yesterday";
-  else
-    label = new Intl.DateTimeFormat(dateLocales[locale], {
-      day: "2-digit",
-      month: "long",
-      year: "numeric",
-    }).format(date);
+function DaySeparator({ label }: { label: string }) {
   return (
     <div className="sticky top-[57px] z-10 -mx-1 my-2 flex items-center gap-3 bg-background/80 px-1 py-1 backdrop-blur">
       <span className="h-px flex-1 bg-dim/20" aria-hidden />
@@ -726,12 +733,17 @@ export function FeedTimelineView({
   rows,
   hasAny,
   onClearFilter,
+  seasonSlug,
+  closed,
 }: {
+  seasonSlug?: string;
+  closed?: boolean;
   rows: SerializedFeedRow[];
   hasAny: boolean;
   onClearFilter?: () => void;
 }) {
   const { t, locale } = useI18n();
+  const timeZone = usePlayerTimeZone();
 
   if (!hasAny) {
     return (
@@ -740,10 +752,8 @@ export function FeedTimelineView({
           <div className="mx-auto mb-3 flex size-12 items-center justify-center border border-amber/20 bg-amber/5">
             <SparklesIcon className="h-6 w-6 text-amber" aria-hidden />
           </div>
-          <p className="font-display text-lg uppercase tracking-wide text-amber">{t.feed.empty}</p>
-          <p className="mt-2 font-mono text-xs uppercase tracking-widest text-dim">
-            {t.feed.emptyHint}
-          </p>
+          <p className="font-display text-lg uppercase tracking-wide text-amber">{closed ? t.feed.emptyHistory : t.feed.empty}</p>
+          {!closed && <p className="mt-2 text-base text-dim">{t.feed.emptyHint}</p>}
           <div className="hazard-tape mt-6 h-1.5 opacity-60" aria-hidden />
         </div>
       </div>
@@ -769,169 +779,104 @@ export function FeedTimelineView({
     );
   }
 
+  const board = seasonSlug ? `/seasons/${encodeURIComponent(seasonSlug)}/board` : "/board";
+  const run = closed ? seasonSlug : undefined;
   const timeFmt = new Intl.DateTimeFormat(dateLocales[locale], {
     hour: "2-digit",
     minute: "2-digit",
+    timeZone,
   });
   const dateFmt = new Intl.DateTimeFormat(dateLocales[locale], {
-    day: "2-digit",
-    month: "short",
+    dateStyle: "long",
+    timeZone,
   });
-
+  // Shift the calendar day in the viewer's time zone, including on 23/25-hour days.
+  const dayFmt = new Intl.DateTimeFormat("sv-SE", { timeZone });
+  const today = dayFmt.format(new Date());
+  const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
   let lastDay = "";
 
   return (
     <div className="relative">
-      {/* vertical rail */}
-      <div
-        className="pointer-events-none absolute bottom-0 left-[15px] top-2 w-px bg-gradient-to-b from-amber/40 via-dim/20 to-transparent sm:left-[19px]"
-        aria-hidden
-      />
-
+      <div className="pointer-events-none absolute bottom-0 left-[19px] top-2 w-px bg-dim/20" aria-hidden />
       <ul className="space-y-3">
-        {rows.map((entry, i) => {
+        {groupTurns(rows).map(({ entry, move }, i) => {
           const p = payloadOf(entry);
-          const dice = diceStr(p);
-          const title = str(p.title);
-          const cellType = str(p.cellType);
-          const meta = eventMeta(entry.eventType);
-          const Icon = meta.Icon;
-
+          const outcome = entry.eventType === "game_passed" || entry.eventType === "game_dropped";
+          // Draws and tasks already include the title in the sentence.
+          const title = outcome ? str(p.title) : null;
+          const cellType = str((move ? payloadOf(move) : p).cellType);
+          const cellLabel = cellType && Object.hasOwn(t.core.cellTypes, cellType)
+            ? t.core.cellTypes[cellType as keyof typeof t.core.cellTypes]
+            : null;
+          const rating = num(p.rating);
+          const notes = outcome ? str(p.notes) ?? str(p.comment) ?? str(p.reason) : null;
+          const { Icon, variant } = eventMeta(entry.eventType);
           const created = new Date(entry.createdAt);
-          const dayKey = created.toDateString();
+          const dayKey = dayFmt.format(created);
           const showSeparator = dayKey !== lastDay;
-          if (showSeparator) lastDay = dayKey;
-
-          const hour = timeFmt.format(created);
-          const dateShort = dateFmt.format(created);
+          lastDay = dayKey;
+          const day = dayKey === today ? t.feed.today : dayKey === yesterday ? t.feed.yesterday : dateFmt.format(created);
 
           return (
-            // The type is on the row so a filter can be checked against what
-            // actually rendered, rather than against the query that fed it.
             <li
               key={entry.id}
               data-event-type={entry.eventType}
               className="animate-hud-rise"
               style={{ animationDelay: `${Math.min(i * 30, 300)}ms` }}
             >
-              {showSeparator ? <DaySeparator date={created} t={t.feed} locale={locale} /> : null}
-              <div className="relative flex gap-3 sm:gap-4">
-                {/* dot on rail */}
-                <div className="relative z-10 flex shrink-0 flex-col items-center">
-                  <span
-                    className={`flex size-8 items-center justify-center border ${dotStyles[meta.variant]} [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]`}
-                  >
-                    <Icon className="h-4 w-4" aria-hidden />
-                  </span>
-                  <span className="mt-1 font-mono text-[10px] leading-none text-dim">{hour}</span>
-                </div>
-
-                {/* card */}
-                <div className="hud-card group flex min-w-0 flex-1 flex-col overflow-hidden p-0 hover:border-amber/20">
-                  {/* top accent line by variant */}
-                  <div
-                    className={`h-px w-full ${meta.variant === "amber" ? "bg-amber/40" : meta.variant === "military" ? "bg-military/40" : meta.variant === "danger" ? "bg-danger/40" : meta.variant === "sky" ? "bg-sky-400/40" : meta.variant === "violet" ? "bg-violet-400/40" : "bg-dim/20"}`}
-                    aria-hidden
-                  />
-
-                  <div className="flex flex-wrap items-start gap-3 p-4 sm:p-5">
-                    {/* avatar + time */}
-                    <div className="flex items-center gap-3">
-                      <Avatar entry={entry} fallback={t.feed.fallbackPlayer} />
-                      <div className="hidden sm:block">
-                        <div className="font-mono text-[11px] uppercase tracking-widest text-dim">
-                          {dateShort} • {hour}
-                        </div>
-                        <div className="font-mono text-[10px] text-dim/60">{entry.eventType}</div>
-                      </div>
+              {showSeparator && <DaySeparator label={day} />}
+              <div className="relative flex items-start gap-2 sm:gap-4">
+                <span className={`relative z-10 mt-2 flex size-10 shrink-0 items-center justify-center border ${dotStyles[variant]} [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]`}>
+                  <Icon className="size-5" aria-hidden />
+                </span>
+                <div className="hud-card flex min-w-0 flex-1 items-start gap-3 p-3 sm:p-4">
+                  {entry.username && (
+                    <div className="hidden sm:block">
+                      <Avatar entry={entry} fallback={t.feed.fallbackPlayer} run={run} />
                     </div>
-
-                    {/* main message */}
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm leading-snug text-zinc-200">
-                        <EventLine entry={entry} t={t.feed} dict={t} locale={locale} />
-                      </p>
-
-                      {/* payload chips */}
+                  )}
+                  <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-dim">
+                      {entry.username && (
+                        <Link className="hover:text-amber" href={profilePath(entry.username, run)}>@{entry.username}</Link>
+                      )}
+                      <time dateTime={entry.createdAt} title={`${dateFmt.format(created)} · ${timeZone}`}>
+                        {timeFmt.format(created)}
+                      </time>
+                    </div>
+                    <p className="text-base leading-snug text-zinc-200">
+                      <EventLine entry={entry} t={t.feed} dict={t} locale={locale} board={board} run={run} />
+                      {move && (
+                        <span data-event-type={move.eventType}>
+                          <Movement move={move} board={board} t={t.feed} />
+                        </span>
+                      )}
+                    </p>
+                    {(title || cellLabel || rating !== null) && (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
-                        {title ? (
-                          <span className="inline-flex max-w-full items-center gap-1.5 border border-amber/20 bg-amber/10 px-2 py-1 font-mono text-xs text-amber [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                            <CubeIcon className="h-3 w-3 shrink-0" aria-hidden />
-                            <span className="truncate">“{title}”</span>
+                        {title && (
+                          <span className="inline-flex max-w-full items-center gap-1.5 border border-amber/20 bg-amber/10 px-2 py-1 text-sm text-amber">
+                            <CubeIcon className="size-4 shrink-0" aria-hidden />
+                            <span>“{title}”</span>
                           </span>
-                        ) : null}
-                        {dice ? (
-                          <span
-                            className={`inline-flex items-center gap-1 border px-2 py-1 font-mono text-xs tracking-widest [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] ${meta.variant === "military" ? "border-military/30 bg-military/10 text-military" : meta.variant === "danger" ? "border-danger/30 bg-danger/10 text-danger" : "border-dim/20 bg-raised text-amber"}`}
-                          >
-                            {dice} <span className="text-dim/60">{t.feed.diceLabel}</span>
+                        )}
+                        {cellLabel && (
+                          <span className="border border-sky-400/20 bg-sky-500/10 px-2 py-1 text-sm text-sky-300">{cellLabel}</span>
+                        )}
+                        {rating !== null && (
+                          <span className="inline-flex items-center gap-1 border border-amber/30 bg-amber/10 px-2 py-1 font-mono text-xs text-amber">
+                            <StarIcon className="size-4" aria-hidden />{rating}/10
                           </span>
-                        ) : null}
-                        {cellType ? (
-                          <span className="border border-sky-400/20 bg-sky-500/10 px-2 py-1 font-mono text-[11px] uppercase tracking-widest text-sky-300 [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                            {cellType}
-                          </span>
-                        ) : null}
-                        {(() => {
-                          const rating = num(p.rating);
-                          return (
-                            <>
-                              {rating ? (
-                                <span className="inline-flex items-center gap-1 border border-amber/30 bg-amber/10 px-2 py-1 font-mono text-xs text-amber [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)]">
-                                  <StarIcon className="h-3 w-3" aria-hidden /> {rating}/10
-                                </span>
-                              ) : null}
-                              <span
-                                className={`hidden sm:inline-flex border px-2 py-0.5 font-display text-[11px] uppercase tracking-widest ${variantStyles[meta.variant]}`}
-                              >
-                                {meta.label}
-                              </span>
-                            </>
-                          );
-                        })()}
+                        )}
                       </div>
-                      {(() => {
-                        const notes = str(p.notes) ?? str(p.comment) ?? str(p.reason);
-                        const rating = num(p.rating);
-                        // only show notes block for passed/dropped where it exists and not already shown as chip
-                        if (!notes && rating === null) return null;
-                        // for game_passed/dropped show full comment
-                        if (
-                          entry.eventType === "game_passed" ||
-                          entry.eventType === "game_dropped"
-                        ) {
-                          return notes ? (
-                            <p className="mt-3 line-clamp-3 border-l-2 border-amber/20 pl-3 text-sm leading-snug text-dim">
-                              “{notes}”
-                            </p>
-                          ) : null;
-                        }
-                        return null;
-                      })()}
-                    </div>
-
-                    {/* player badge on mobile */}
-                    <div className="flex w-full items-center justify-between gap-2 border-t border-dim/10 pt-2 sm:hidden">
-                      <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-dim">
-                        {entry.displayName ?? entry.username ?? t.feed.fallbackPlayer}
-                        {isBotUsername(entry.username) ? (
-                          <BotBadge label={t.core.common.bot} />
-                        ) : null}
-                      </span>
-                      <span className="font-mono text-[10px] text-dim">{hour}</span>
-                    </div>
+                    )}
+                    {notes && (
+                      <p className="mt-3 whitespace-pre-wrap border-l-2 border-amber/30 pl-3 text-base leading-snug text-zinc-300">
+                        “{notes}”
+                      </p>
+                    )}
                   </div>
-
-                  {/* quick link to player */}
-                  {entry.username ? (
-                    <Link
-                      href={`/players/${entry.username}`}
-                      className="flex items-center justify-between border-t border-dim/10 bg-raised/40 px-3 py-1.5 font-mono text-[11px] uppercase tracking-widest text-dim hover:text-amber sm:px-4"
-                    >
-                      <span>@{entry.username}</span>
-                      <ArrowRightIcon className="size-3.5" aria-hidden />
-                    </Link>
-                  ) : null}
                 </div>
               </div>
             </li>

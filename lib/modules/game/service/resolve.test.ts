@@ -370,7 +370,7 @@ describe("resolveGameRoll — guards", () => {
 });
 
 describe("resolveGameRoll — rerolled", () => {
-  it("requires a reason of at least five characters without an approval", async () => {
+  it("requires a reason of at least five characters to file a request", async () => {
     queueRollAndPlayer(gameRoll(), seasonPlayer());
     await expect(
       resolveGameRoll({ rollId: "roll-1", outcome: "rerolled", reason: "nope" }, { actor: ACTOR }),
@@ -412,14 +412,14 @@ describe("resolveGameRoll — rerolled", () => {
     expect(catalogRepo.endRollInFlight).not.toHaveBeenCalled();
   });
 
-  it("performs an instant reroll inside the transaction when approval is not required", async () => {
+  it("performs an instant reroll without asking for a reason and spends exactly one reroll", async () => {
     queueRollAndPlayer(gameRoll(), seasonPlayer({ rerollsUsed: 0 }));
     seasons.getSeasonById.mockResolvedValue(
       season({ rerolls: { allowed: true, limitPerGame: 2, requireApproval: false } }),
     );
 
     await expect(
-      resolveGameRoll({ rollId: "roll-1", outcome: "rerolled", reason: "a good reason" }, { actor: ACTOR }),
+      resolveGameRoll({ rollId: "roll-1", outcome: "rerolled" }, { actor: ACTOR }),
     ).resolves.toEqual({ fromPosition: 3, toPosition: 3, newBalancePoints: 10 });
 
     // The roll in flight ends, and the next game starts as any pick does (spec §7.12).
@@ -526,6 +526,15 @@ describe("resolveGameRoll — technical replacements", () => {
     seasons.getSeasonById.mockResolvedValue(season({ rerolls: technical }));
     catalogRepo.countRerollsForGame.mockResolvedValue(1);
     queueRollAndPlayer(gameRoll(), seasonPlayer({ rerollsUsed: 1 }));
+  });
+
+  it("still requires a reason for a technical request when ordinary rerolls are instant", async () => {
+    seasons.getSeasonById.mockResolvedValue(season({ rerolls: { ...technical, allowed: true } }));
+    await expect(resolveGameRoll({
+      rollId: "roll-1", outcome: "rerolled", technical: true, reason: "   abc  ",
+    }, { actor: ACTOR })).rejects.toMatchObject({ code: "formReasonRequired" });
+    expect(catalogRepo.createRerollRequest).not.toHaveBeenCalled();
+    expect(pick.pickNextGame).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("always asks a judge and withholds the reason with ordinary rerolls allowed=%s", async (allowed) => {

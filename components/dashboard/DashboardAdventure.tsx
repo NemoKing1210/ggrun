@@ -20,6 +20,7 @@ import type { CellGuideSettings, InspectableCell } from "@/components/board/cell
 import { WheelOverlay, type WheelEntries } from "@/components/game/WheelOverlay";
 import { useRealtimeEvent } from "@/components/realtime/realtime-provider";
 import type { WheelOutcome } from "@/lib/engine";
+import { format } from "@/lib/i18n/format";
 import { useI18n } from "@/lib/i18n/client";
 import { userRoom } from "@/lib/realtime/protocol";
 import { TurnFeedbackContext, type TurnFeedbackResult } from "./turn-feedback";
@@ -39,6 +40,14 @@ type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme" | "route"> & {
   seasonId: string;
   seasonSlug: string;
   entries: WheelEntries;
+  turnState?: {
+    latestMove?: string;
+    memoryHref?: string;
+    hasGame: boolean;
+    balance: number;
+    wheelReady: boolean;
+    checkpoint?: number;
+  };
   children: ReactNode;
   equipment?: ReactNode;
   challenges?: ReactNode;
@@ -47,8 +56,9 @@ type Props = Pick<AdventureMapProps, "loop" | "objects" | "theme" | "route"> & {
 /** A brief look at the confirmed faces before the token starts its journey. */
 const DICE_RESULT_MS = 600;
 
-export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlug, cells, cellSettings, rules, milestones, lighthouse, sites, expedition, loop, objects, theme, route, entries, children, equipment, challenges }: Props) {
-  const { t } = useI18n();
+export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlug, cells, cellSettings, rules, milestones, lighthouse, sites, expedition, loop, objects, theme, route, entries, turnState, children, equipment, challenges }: Props) {
+  const { t, locale } = useI18n();
+  const [receipt, setReceipt] = useState<TurnFeedbackResult>();
   const { goal, setGoal } = useFieldGoal(seasonId, player.seasonPlayerId);
   const [watchRequest, setWatchRequest] = useState<{ id: string }>();
   const reduced = useReducedMotion();
@@ -88,6 +98,9 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
     if (move && (move.seasonId !== seasonId || move.seasonPlayerId !== player.seasonPlayerId)) return;
     if (move) {
       offerPrivate(move);
+      if (move.outcome !== "relocated") {
+        setReceipt((last) => last?.journey?.id === move.id && last.wheel ? last : { journey: move, wheel });
+      }
       if (localRequest.current && lastLocalTurn.current !== move.id) {
         localRequest.current = null;
         lastLocalTurn.current = move.id;
@@ -128,7 +141,7 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
     const rect = scene.getBoundingClientRect();
     if (rect.top >= window.innerHeight || rect.bottom < 0) {
       scene.focus({ preventScroll: true });
-      scene.scrollIntoView({ block: "nearest", behavior: "instant" });
+      scene.scrollIntoView({ block: "start", behavior: "instant" });
     }
   }, [focusedTurnId, sceneKey, inventoryOpen]);
 
@@ -154,14 +167,22 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
   // Keep the map mounted so playback, manual exploration and its focus target
   // survive a collapse. A confirmed move temporarily brings the route back.
   const expanded = !collapsed || !!journey || cellOpen || readingScene !== null;
+  const last = receipt?.journey;
+  const showReceipt = last && !pending && settled(last.id) && last.to === position
+    && (!turnState || (turnState.latestMove === last.id && !turnState.hasGame));
+  const rewardName = receipt?.wheel?.key && (receipt.wheel.kind === "item" || receipt.wheel.kind === "effect")
+    ? entries[receipt.wheel.key]?.name[locale] : null;
 
   return (
     <TurnFeedbackContext.Provider value={feedback}>
-      <div className={`grid items-start gap-4 ${hasScene || equipment || challenges ? "md:grid-cols-[minmax(0,1.8fr)_minmax(290px,1fr)]" : ""}`}>
+      <div className={`grid items-start gap-4 ${hasScene || equipment ? "md:grid-cols-[minmax(0,1.8fr)_minmax(290px,1fr)]" : ""}`}>
         <div className="grid min-w-0 gap-4">
-          {children}
+          <div id="hq-current-game" tabIndex={-1} className="grid min-w-0 scroll-mt-24 gap-4">
+            {children}
+          </div>
+          {challenges && <div id="hq-challenges" className="scroll-mt-24">{challenges}</div>}
         </div>
-        {(hasScene || equipment || challenges) && <div className="grid min-w-0 gap-4">
+        {(hasScene || equipment) && <div className="grid min-w-0 gap-4">
           {equipment}
           {hasScene && <FieldWatch players={scenePlayers} selfId={player.seasonPlayerId}
             onWatch={(id) => {
@@ -170,16 +191,46 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
               setInspectedPosition(undefined);
               sceneRef.current?.scrollIntoView?.({ block: "start", behavior: reduced ? "instant" : "smooth" });
             }} />}
-          {challenges && <div id="hq-challenges" className="scroll-mt-24">{challenges}</div>}
         </div>}
       </div>
-      <Lighthouse progress={lighthouse} participant />
-      {expedition}
       {hasScene && (
         <section id="hq-field" ref={sceneRef} tabIndex={-1} className="min-w-0 scroll-mt-24"
           onFocus={(event) => {
             if (event.target === event.currentTarget && window.location.hash === "#hq-field") setCollapsed(false);
           }}>
+          {showReceipt && (
+            <div className="hud-card mb-2 flex flex-wrap items-center justify-between gap-3 p-3">
+              <div role="status" className="grid gap-1">
+                <h2 className="font-display uppercase tracking-wide text-amber">{t.profile.route.turnResult}</h2>
+                <p className="flex flex-wrap gap-x-3 gap-y-1">
+                  <strong>{format(t.profile.memory.move, { from: last.from, to: last.to })}</strong>
+                  {last.dice.length > 0 && <span>{format(t.core.dashboard.diceResult, { values: last.dice.join(" + ") })}</span>}
+                  {last.cancelled ? <span>{t.board.adventure.cancelled}</span>
+                    : last.landing === "absorbed" ? <span>{t.board.adventure.absorbed}</span>
+                    : last.cellType && last.landing === "applied" ? <span>{t.core.cellTypes[last.cellType]}</span> : null}
+                  {rewardName && <span className="text-amber">{rewardName}</span>}
+                  {turnState && <span>{t.core.dashboard.statBalance} · {turnState.balance}</span>}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {turnState?.checkpoint != null && <a className="hud-btn inline-flex min-h-11 items-center" href="#hq-milestone">
+                  {format(t.iee.milestone.heading, { position: turnState.checkpoint })}
+                </a>}
+                {turnState?.wheelReady && <a className="hud-btn inline-flex min-h-11 items-center" href="#hq-event-wheel">
+                  {t.iee.eventWheel.title} · {t.iee.eventWheel.ready}
+                </a>}
+                {turnState?.memoryHref ? (
+                  <Link className="hud-btn hud-btn-primary inline-flex min-h-11 items-center" href={turnState.memoryHref}>
+                    {t.core.dashboard.seasonMemory}
+                  </Link>
+                ) : (
+                  <a className="hud-btn hud-btn-primary inline-flex min-h-11 items-center" href="#hq-current-game">
+                    {t.profile.route.nextGame}
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
           <div className="flex items-center gap-2 border border-[#44443b] bg-raised px-3">
             <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left font-display text-sm uppercase tracking-wide hover:text-amber"
               aria-expanded={expanded} disabled={!!journey} onClick={() => setCollapsed(!collapsed)}>
@@ -228,6 +279,8 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
           </div>
         </section>
       )}
+      <Lighthouse progress={lighthouse} participant />
+      {expedition}
       <WheelOverlay entries={entries} outcome={showWheel ? reward.wheel : null} onClose={() => setRewards((queue) => queue.slice(1))} />
     </TurnFeedbackContext.Provider>
   );

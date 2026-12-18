@@ -66,6 +66,18 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
+it("locates the runner from overview and remembers a dismissed first-visit hint", () => {
+  const view = render(<Field workspace={{ title: "Test" }} />);
+  expect(screen.getByText(f.firstVisit)).toBeTruthy();
+  click(t.core.dashboard.close);
+  expect(screen.queryByText(f.firstVisit)).toBeNull();
+  click(f.findMe);
+  expect(field().closest("[data-scale]")?.getAttribute("data-scale")).toBe("standard");
+  view.unmount();
+  render(<Field workspace={{ title: "Test" }} />);
+  expect(screen.queryByText(f.firstVisit)).toBeNull();
+});
+
 it("uses the available space for the public map and returns to a full overview after inspecting a biome", () => {
   let resize: () => void = () => {};
   vi.stubGlobal("ResizeObserver", class {
@@ -386,7 +398,7 @@ describe("season field", () => {
     const rivalScroll = viewport.scrollTop;
     click(f.projection);
     expect(cell(32).title).not.toContain(sum);
-    click(a.locate);
+    click(f.findMe);
     expect(player.value).toBe("me");
     expect(viewport.scrollTop).toBeLessThan(rivalScroll);
     view.rerender(<Field watchRequest={{ id: "rival" }} />);

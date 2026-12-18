@@ -56,7 +56,6 @@ function BoardMenu({ seasonSlug, preview, character, views }: Omit<BoardBarProps
 
   const links = [
     { href: "/", name: nav.home, icon: HomeIcon },
-    viewer && { href: "/dashboard", name: nav.dashboard, icon: Squares2X2Icon },
     (preview || seasonSlug) && { href: "/board", name: nav.board, icon: MapIcon },
     { href: base + "/leaderboard", name: nav.leaderboard, icon: TrophyIcon },
     { href: base + "/feed", name: nav.feed, icon: NewspaperIcon },
@@ -99,9 +98,15 @@ function BoardMenu({ seasonSlug, preview, character, views }: Omit<BoardBarProps
 }
 
 export function BoardBar({ title, status, children, character = { viewer: null }, ...menu }: BoardBarProps) {
+  const { t } = useI18n();
   return (
     <div className={styles.bar}>
       <BoardMenu {...menu} character={character} />
+      {character.viewer && (
+        <Link href="/dashboard" className="hud-btn inline-flex min-h-11 shrink-0 items-center gap-1 !px-2 text-sm">
+          <Squares2X2Icon className="hidden size-4 text-amber sm:block" aria-hidden />{t.core.nav.dashboard}
+        </Link>
+      )}
       <div className={styles.title}>
         <h1 title={title}>{title}</h1>
         {status}

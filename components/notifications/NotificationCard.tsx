@@ -5,6 +5,7 @@ import { useMemo } from "react";
 
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
+import { PlayerTime } from "@/components/ui/PlayerTime";
 import type { NotificationBroadcast } from "@/lib/realtime/protocol";
 
 import { NotificationIcon } from "./icons";
@@ -50,6 +51,12 @@ export function useNotificationText(item: NotificationView): {
   const { t } = useI18n();
   return useMemo(() => {
     const params = strParams(item.params);
+    if (item.kind.startsWith("completion_")) {
+      const reports = t.notifications.reports;
+      params.outcome = params.outcome === "passed" || params.outcome === "dropped"
+        ? reports[params.outcome] : reports.other;
+      params.game ||= reports.unknownGame;
+    }
     const titles = t.notifications.title as Record<string, string>;
     const bodies = t.notifications.body as Record<string, string>;
     const labels = t.notifications.actions as Record<string, string>;
@@ -96,19 +103,8 @@ export function NotificationCard({
   variant?: "card" | "bare";
   children?: React.ReactNode;
 }) {
-  const { locale } = useI18n();
   const { title, body, actions } = useNotificationText(item);
   const bar = SEVERITY_BAR[item.severity] ?? SEVERITY_BAR.info;
-  const time = (() => {
-    const ms = Date.parse(item.createdAt);
-    if (Number.isNaN(ms)) return null;
-    return new Date(ms).toLocaleString(locale, {
-      day: "numeric",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  })();
   const frame =
     variant === "card"
       ? `hud-card hud-lift relative flex gap-3 p-3 pl-4 ${unread ? "border-amber/60" : ""}`
@@ -130,13 +126,11 @@ export function NotificationCard({
             {title}
           </h3>
           {unread && <span className="h-1.5 w-1.5 shrink-0 bg-amber" aria-hidden />}
-          {time && (
-            <time className="ml-auto shrink-0 font-mono text-[10px] tracking-widest text-dim">
-              {time}
-            </time>
+          {Number.isFinite(Date.parse(item.createdAt)) && (
+            <PlayerTime at={item.createdAt} className="ml-auto shrink-0 font-mono text-[10px] tracking-widest text-dim" />
           )}
         </div>
-        {body && <p className="mt-1 text-sm break-words text-dim">{body}</p>}
+        {body && <p className="mt-1 break-words text-base leading-snug text-zinc-300">{body}</p>}
         {item.imageUrl && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={item.imageUrl} alt="" className="mt-2 h-16 w-16 border border-line object-cover" />

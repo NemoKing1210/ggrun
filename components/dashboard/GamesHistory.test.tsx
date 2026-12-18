@@ -47,7 +47,7 @@ const roll = (over: Partial<HistoryRoll> = {}): HistoryRoll => ({
   id: "r1",
   status: "passed",
   rolledAt: "2026-03-03T14:05:00.000Z",
-  timeLabel: "03.03.24, 14:05 → 15:20",
+  resolvedAt: "2026-03-03T15:20:00.000Z",
   game: game(),
   rating: null,
   notes: null,
@@ -86,12 +86,28 @@ describe("GamesHistory list", () => {
     expect(container.querySelectorAll("li")).toHaveLength(0);
   });
 
-  it("renders title, status and the pre-formatted time label", () => {
+  it("renders title, a localized status and the date range in device time", () => {
     renderHistory([roll({ status: "dropped" })]);
     expect(screen.getByText("Doom")).toBeTruthy();
-    expect(screen.getByText("dropped")).toBeTruthy();
-    const time = screen.getByText("03.03.24, 14:05 → 15:20");
+    expect(screen.getByText(t.profile.rollStats.dropped)).toBeTruthy();
+    const fmt = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const time = screen.getByText((_, el) => el?.tagName === "TIME" && el.textContent ===
+      fmt.formatRange(new Date(roll().rolledAt), new Date(roll().resolvedAt!)));
     expect(time.getAttribute("datetime")).toBe("2026-03-03T14:05:00.000Z");
+  });
+
+  it("pairs moves by roll id, preserving unmatched moves without attaching them to a reroll", () => {
+    const move = { id: "m", gameRollId: "r1", createdAt: roll().resolvedAt!, from: 6, to: 10, dice: [4], cell: null };
+    render(<I18nProvider locale="en" t={t}>
+      <GamesHistory rolls={[roll({ id: "r2", status: "rerolled" }), roll()]} boardPath="/seasons/test/board"
+        moves={[{ ...move, id: "outside", gameRollId: null, to: 7 }, move]} />
+    </I18nProvider>);
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    const destination = screen.getByRole("link", { name: /10/ });
+    expect(destination.getAttribute("href")).toBe("/seasons/test/board?cell=10#adventure-map");
+    expect(destination.closest("li")?.textContent).toContain(t.profile.rollStats.passed);
+    expect(screen.getByText(t.profile.route.rerolled).closest("li")?.querySelector("a")).toBeNull();
+    expect(screen.getByRole("link", { name: /7/ }).closest("li")?.textContent).not.toContain("Doom");
   });
 
   it("falls back to the missing-catalog notice when the game row is gone", () => {
@@ -129,7 +145,7 @@ describe("GamesHistory list", () => {
 
   it("tones a dropped row as a danger state", () => {
     renderHistory([roll({ status: "dropped" })]);
-    expect(screen.getByText("dropped").className).toContain("text-red-300");
+    expect(screen.getByText(t.profile.rollStats.dropped).className).toContain("text-red-300");
   });
 });
 

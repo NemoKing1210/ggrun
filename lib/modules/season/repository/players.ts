@@ -9,6 +9,7 @@ import {
   ledgerEntries,
   moves,
   seasonPlayers,
+  seasons,
   users,
   type GameRoll,
   type SeasonPlayer,
@@ -148,6 +149,21 @@ export async function updateSeasonPlayer(
 }
 
 // --- Player history -------------------------------------------------------
+
+export async function getLastSeasonResult(userId: string) {
+  const [last] = await db.select({
+    slug: seasons.slug, title: seasons.title, position: seasonPlayers.position,
+    passed: db.$count(gameRolls, and(
+      eq(gameRolls.seasonPlayerId, seasonPlayers.id), eq(gameRolls.status, "passed"),
+    )),
+  })
+    .from(seasonPlayers)
+    .innerJoin(seasons, eq(seasons.id, seasonPlayers.seasonId))
+    .where(and(eq(seasonPlayers.playerId, userId), inArray(seasons.status, ["finished", "archived"])))
+    .orderBy(sql`${seasons.finishedAt} desc nulls last`, desc(seasons.createdAt))
+    .limit(1);
+  return last ?? null;
+}
 
 export type PlayerMoveRow = typeof moves.$inferSelect;
 

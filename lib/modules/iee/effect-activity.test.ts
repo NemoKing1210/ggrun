@@ -114,10 +114,14 @@ const BOARD_ROUTES = [
   "app/(field)/seasons/[slug]/board/page.tsx",
 ];
 
-const BADGE_READERS = [
-  "components/board/get-board-screen.ts",
+const LEADERBOARD_ROUTES = [
   "app/(public)/leaderboard/page.tsx",
   "app/(public)/seasons/[slug]/leaderboard/page.tsx",
+];
+
+const BADGE_READERS = [
+  "components/board/get-board-screen.ts",
+  "components/leaderboard/LeaderboardScreen.tsx",
   "components/dashboard/compose-inventory.ts",
 ];
 
@@ -125,6 +129,11 @@ describe("status badges come from the repository, already filtered", () => {
   it.each(BOARD_ROUTES)("%s uses the shared board read model", (rel) => {
     const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
     expect(src).toMatch(/\bgetBoardScreen\(/);
+  });
+
+  it.each(LEADERBOARD_ROUTES)("%s uses the shared standings with repository badges", (rel) => {
+    const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+    expect(src).toMatch(/<LeaderboardScreen\b/);
   });
 
   it.each(["app/(public)/dashboard/page.tsx", "components/board/get-board-screen.ts"])("%s uses the shared inventory", (rel) => {
@@ -137,7 +146,13 @@ describe("status badges come from the repository, already filtered", () => {
     expect(src).toMatch(/\b(effectBadgesBySeason|listActiveEffects)\b/);
   });
 
-  it.each([...BOARD_ROUTES, ...BADGE_READERS, "app/(public)/dashboard/page.tsx"])("%s neither filters them again nor reads the retired tables", (rel) => {
+  it.each([
+    ...BOARD_ROUTES,
+    ...LEADERBOARD_ROUTES,
+    ...BADGE_READERS,
+    "components/leaderboard/Standings.tsx",
+    "app/(public)/dashboard/page.tsx",
+  ])("%s neither filters them again nor reads the retired tables", (rel) => {
     const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
     expect(src, "an active instance is in force — nothing to re-check").not.toMatch(
       /\b(participates|isEffectActive|stillInForce)\b/,

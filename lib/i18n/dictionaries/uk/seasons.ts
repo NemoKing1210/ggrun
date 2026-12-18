@@ -13,6 +13,8 @@ export const seasons = {
     rules: "Правила",
   },
   overview: {
+    mainBoard: "Основне поле",
+    moreCells: "Ще {count}",
     seasonInfoTitle: "Про сезон",
     statsTitle: "Статистика",
     topPlayersTitle: "Лідери",
@@ -33,7 +35,7 @@ export const seasons = {
     backToArchive: "Усі сезони",
     currentBadge: "Поточний",
   },
-  archiveKicker: "{count} сезонів",
+  archiveKicker: "Сезонів · {count}",
   statsBar: {
     total: "Всього сезонів",
     active: "Активні",
@@ -61,10 +63,10 @@ export const seasons = {
     archived: "Архів",
   },
   card: {
-    participants: "{count} гравців",
+    participants: "Гравців · {count}",
     duration: "Тривалість",
-    cells: "{count} клітинок",
-    moves: "{count} ходів",
+    cells: "Клітинок",
+    moves: "Ходів · {count}",
     topPlayer: "Лідер",
     noLeader: "—",
     viewSeason: "Відкрити сезон",
