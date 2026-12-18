@@ -183,6 +183,17 @@ describe("simSeason — out-of-turn moves (spec §7.3)", () => {
     expect(t.journal.find((j) => j.op === "move_player")?.outcome).toEqual({ from: 12, to: 15, finished: false });
   });
 
+  it("applies a wheel move along the same branching course as the dice", async () => {
+    const s = season({
+      config: { ...CONFIG, board: { ...CONFIG.board, size: 40, loop: false, crossroads: true } },
+      cellAt: every("bonus"), registry: registryOf(GUST),
+    });
+    s.player("a").position = 4;
+    const result = await s.turn({ player: "a", outcome: "passed", dice: face(2), spin: true });
+    expect(result.played.finalPosition).toBe(6);
+    expect(s.player("a").position).toBe(11);
+  });
+
   it("reaching the finish out of turn finishes the run", async () => {
     const finish = (p: number): TurnCell => (p === 39 ? { position: 39, cellType: "finish", config: {} } : every("bonus")(p));
     const s = season({ cellAt: finish, registry: registryOf(GUST) });

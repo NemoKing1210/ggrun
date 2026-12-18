@@ -107,6 +107,7 @@ export function parseSeasonSettingsForm(formData: FormData): {
         size: parseIntOr("board_size", 40),
         loop: parseBool("board_loop", false),
         ...(parseBool("board_bypasses", false) ? { bypasses: true } : {}),
+        ...(parseBool("board_crossroads", false) ? { crossroads: true } : {}),
         bonusCount: parseIntOr("board_bonusCount", 4),
         penaltyCount: parseIntOr("board_penaltyCount", 4),
         teleportCount: parseIntOr("board_teleportCount", 2),

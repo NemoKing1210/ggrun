@@ -127,6 +127,7 @@ interface Replacement {
 async function prepareReplacement(sp: SeasonPlayer, config: SeasonConfig): Promise<Replacement> {
   const open = await getOpenRollRow(sp.id);
   if (!open) throw new GameLoopError("ieeItemWrongWindow");
+  if (open.maxDifficultyAcceptedAt) throw new GameLoopError("gameChallengeLocked");
   if (await getPendingRerollForRoll(open.id)) throw new GameLoopError("gameRerollPending");
   if (await getPendingCompletionForRoll(open.id)) throw new GameLoopError("gameCompletionPending");
   const next = await pickNextGame(sp, config);

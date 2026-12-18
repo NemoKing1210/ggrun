@@ -19,16 +19,19 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import RollCard, { type GameSummary } from "@/components/dashboard/RollCard";
-import { canInspectPeer } from "@/lib/modules/iee/peer-access";
+import { composeInventory, inspectablePlayers } from "@/components/dashboard/compose-inventory";
 import { InventoryLauncher } from "@/components/dashboard/InventoryLauncher";
 import { passRules } from "@/components/board/field/plan";
 import { bypassForPlayer } from "@/lib/engine/board/bypass";
-import type { PickOffer } from "@/components/dashboard/InventoryPanel";
+import { forkForPlayer } from "@/lib/engine/board/fork-choice";
 import { DecisionPanel, type DecisionCard } from "@/components/dashboard/DecisionPanel";
 import { GameChoicePanel, type GameChoiceCard } from "@/components/dashboard/GameChoicePanel";
 import { ReactionPanel, type ReactionWindowCard } from "@/components/dashboard/ReactionPanel";
 import { DecisionsLiveRefresh } from "@/components/realtime/decisions-live";
 import { ChallengesPanel, type ChallengeRow } from "@/components/dashboard/ChallengesPanel";
+import { EventWheel } from "@/components/dashboard/EventWheel";
+import { getEventWheel } from "@/lib/modules/game/service/event-wheel";
+import { difficultyChallengeEnabled } from "@/lib/engine/board/difficulty-challenge";
 import { MilestoneChoice } from "@/components/dashboard/MilestoneChoice";
 import { getMilestoneOffer } from "@/lib/modules/game/service/milestone-offers";
 import { getMilestoneProgress } from "@/lib/modules/season/repository/milestones";
@@ -68,18 +71,11 @@ import {
   boardObjectsBySeason,
   getEventTemplatesByKeys,
   getPlayerEvents,
-  listActiveEffects,
-  listHeldItems,
   listRollConditions,
-  listTargetOptions,
-  standingBySeason,
 } from "@/lib/modules/iee/repository";
 import { getSeasonRegistry } from "@/lib/modules/iee/registry";
-import { decisionView, listPendingDecisions, reactionWindowView } from "@/lib/modules/iee/decisions";
+import { decisionView, reactionWindowView } from "@/lib/modules/iee/decisions";
 import { offeredGames, type GameChoiceContext } from "@/lib/modules/iee/executor";
-import { pickOffers } from "@/lib/modules/catalog/repository";
-import { freeObjectCells } from "@/lib/modules/game/service/objects";
-import { entryChoiceOptions } from "@/lib/modules/iee/use";
 import { getActiveRolls, getLeaderboard, getPlayerMoves, getSeasonPlayerForUser } from "@/lib/modules/season/repository/players";
 import {
   getActiveSeason,
@@ -238,28 +234,24 @@ export default async function DashboardPage() {
   // --- items, statuses and who they may be aimed at -------------------------
   const inStandings = seasonPlayer.status === "active" || seasonPlayer.status === "finished";
   const registry = await getSeasonRegistry(season.id);
-  const [heldItems, activeEffects, targetOptions, playerEvents, standing, pendingDecisions, milestones, offer, lighthouse, stops, sites] = iee?.enabled
+  const inspectable = iee?.enabled ? inspectablePlayers(boardPlayers, seasonPlayer) : new Set<string>();
+  const playing = season.status === "active" && seasonPlayer.status === "active" && !isBotUsername(user.username);
+  const [inventory, playerEvents, milestones, offer, lighthouse, stops, sites, wheel] = iee?.enabled
     ? await Promise.all([
-        listHeldItems(seasonPlayer.id, registry),
-        listActiveEffects(seasonPlayer.id, registry),
-        iee.allowTargetingOthers
-          ? listTargetOptions(season.id, seasonPlayer.id, iee.pvpProtectionMoves)
-          : boardPlayers.filter((p) => p.status === "active" && p.id !== seasonPlayer.id).map((p) => ({
-              seasonPlayerId: p.id, username: p.username, displayName: p.displayName,
-              avatarUrl: p.avatarUrl, position: p.position, targetable: false,
-            })),
+        composeInventory({
+          seasonId: season.id, holder: seasonPlayer, players: boardPlayers, inspectable, iee, registry, hasOpenRoll: !!openRoll,
+        }),
         getPlayerEvents(seasonPlayer.id),
-        // What holds (wave B, spec §6.13): whether the player may use items, who is out of reach.
-        standingBySeason(season.id, registry),
-        // What waits for the player to choose (wave B, spec §7.6).
-        listPendingDecisions(seasonPlayer.id),
         seasonConfig.success ? getMilestoneProgress(seasonConfig.data, seasonPlayer.id) : undefined,
         seasonConfig.success && inStandings ? getMilestoneOffer(seasonPlayer.id, seasonConfig.data) : null,
         seasonConfig.success ? getLighthouseProgress(season.id, seasonConfig.data, seasonPlayer.id) : undefined,
         seasonConfig.success && tacticalStopsEnabled(seasonConfig.data) ? availableStops(seasonPlayer.id) : undefined,
         seasonConfig.success ? getExpeditionSites(season, seasonConfig.data, isBotUsername(user.username) ? undefined : seasonPlayer, "hq") : [],
+        seasonConfig.success && playing ? getEventWheel(seasonPlayer.id, seasonConfig.data, locale) : null,
       ])
-    : [[], [], [], [], new Map(), [], undefined, null, undefined, undefined, []];
+    : [null, [], undefined, null, undefined, undefined, [], null];
+  const pendingDecisions = inventory?.pendingDecisions ?? [];
+  const heldItems = inventory?.panel.items ?? [];
 
   // The season's entries as the client sees them (spec §8): names, rule text
   // with this season's numbers, glyphs. A reward only stores keys, so the
@@ -307,17 +299,13 @@ export default async function DashboardPage() {
       },
     ];
   });
-  const decisionItems = heldItems.flatMap((i) => {
-    const view = registry.instanceView(i.revisionId);
-    return view && view.character === "bonus" ? [{ id: i.id, view }] : [];
-  });
+  const decisionItems = heldItems.flatMap(({ id, view }) => view.character === "bonus" ? [{ id, view }] : []);
   // A turn paused for the player's reaction (spec §7.4): the throw, and the items it offers as they are held now.
   const reactionCards: ReactionWindowCard[] = pendingDecisions.flatMap((row) => {
     const view = reactionWindowView(row);
     if (!view) return [];
     const offers = view.offers.flatMap((o) => {
-      const held = heldItems.find((i) => i.id === o.instanceId);
-      const entry = held ? registry.instanceView(held.revisionId) : null;
+      const entry = heldItems.find((i) => i.id === o.instanceId)?.view;
       return entry ? [{ instanceId: o.instanceId, view: entry }] : [];
     });
     return [{ id: view.id, outcome: view.outcome, faces: view.faces, result: view.result, from: view.from, to: view.to, offers }];
@@ -330,45 +318,15 @@ export default async function DashboardPage() {
       const context = row.context as Partial<GameChoiceContext>;
       return [{ id: row.id, games: offeredGames(row), origin: context.origin ?? "roll", itemName: context.names ?? null }];
     })[0] ?? null;
-  // What a pick for the next game may take (wave C, spec §6.16): read once, and only when a held item asks.
-  const picksAsked = heldItems.some((i) => {
-    const kind = registry.item(i.revisionId)?.usage.pick;
-    return kind === "genre" || kind === "years";
-  });
-  const offers = picksAsked ? await pickOffers(seasonPlayer.id) : null;
-  // The cells an object may stand on (wave D, spec §6.18): read only when a held item places itself.
-  const cellsAsked = heldItems.some((i) => registry.item(i.revisionId)?.usage.pick === "cell");
-  const freeCells = cellsAsked ? await freeObjectCells(season.id) : [];
   // What stands on the track — the player's own way included (wave D, spec §6.18).
   const boardObjects = await boardObjectsBySeason(season.id, registry);
-  const pickOf = (kind: "genre" | "years" | "game" | "cell" | null | undefined): PickOffer | undefined =>
-    kind === "genre"
-      ? { kind, options: offers?.genres ?? [] }
-      : kind === "years"
-        ? { kind, options: offers?.decades ?? [] }
-        : kind === "game"
-          ? { kind }
-          : kind === "cell"
-            ? { kind, options: freeCells }
-            : undefined;
-
-  // What the *next* roll will actually experience.
-  //
-  // Counters are eager (docs/IEE_CONSTRUCTOR_SPEC.md §7.9): the executor ends a
-  // status the moment its last unit is spent, so an active row is in force and
-  // `remaining` is exactly what is left — rolls it will still affect, counting
-  // the next one, so it never reads zero while the status is on screen.
-  // An instance is drawn from the revision it holds: an older one keeps its
-  // own text, and one the season no longer attaches still shows (spec §8).
-  const statuses = activeEffects.flatMap((e) => {
-    const view = registry.instanceView(e.revisionId);
-    return view ? [{ id: e.id, remaining: e.remaining, castByUsername: e.castByUsername, view }] : [];
-  });
 
   const cells = board ? await getBoardCells(board.id) : [];
-  const inspectable = new Set(boardPlayers
-    .filter((p) => iee?.enabled && !p.isBlocked && p.id !== seasonPlayer.id && canInspectPeer(seasonPlayer.status, p.status))
-    .map((p) => p.id));
+  const committed = !!openRoll?.maxDifficultyAcceptedAt;
+  const canCommit = playing && openRoll?.status === "rolled" && openRoll.game && !openRoll.hasReported && !pendingCompletion
+    && !pendingReroll && !approvedReroll && !pendingDecisions.length
+    && seasonConfig.success && difficultyChallengeEnabled(seasonConfig.data);
+  const fork = seasonConfig.success ? forkForPlayer(seasonConfig.data, seasonPlayer, committed) : undefined;
   const totalCells = cells.length || 1;
   const progressPct = Math.round((seasonPlayer.position / Math.max(1, totalCells - 1)) * 100);
 
@@ -504,7 +462,7 @@ export default async function DashboardPage() {
         theme={resolveBoardTheme(season.config)}
         route={seasonConfig.success ? seasonConfig.data.board.route : undefined}
         cells={cells.map(({ position, cellType, label, config }) => ({ position, cellType, label, config }))}
-        rules={seasonConfig.success ? passRules(seasonConfig.data, !!stops?.length) : undefined}
+        rules={seasonConfig.success ? passRules(seasonConfig.data, !!stops?.length, committed) : undefined}
         milestones={milestones}
         lighthouse={lighthouse}
         sites={sites}
@@ -526,34 +484,15 @@ export default async function DashboardPage() {
         }}
         objects={boardObjects}
         entries={views}
-        equipment={iee?.enabled ? (
-          <InventoryLauncher key="equipment" userId={user.id}
-            hasOpenRoll={!!openRoll}
-            selfId={seasonPlayer.id}
-            inactive={seasonPlayer.status !== "active"}
-            items={heldItems.flatMap((i) => {
-              const view = registry.instanceView(i.revisionId);
-              if (!view) return [];
-              // An item that asks for a pick from the catalog offers what the server would accept (spec §6.12).
-              const item = registry.item(i.revisionId);
-              const entryOptions = item?.usage.entryChoice
-                ? entryChoiceOptions(item.usage.entryChoice, registry, item).map((e) => registry.view(e))
-                : undefined;
-              // An item that asks for a pick for the next game offers what the season's pool does (spec §6.16).
-              const pick = pickOf(item?.usage.pick);
-              return [{ id: i.id, chargesLeft: i.chargesLeft, source: i.source, view, ...(entryOptions ? { entryOptions } : {}), ...(pick ? { pick } : {}) }];
-            })}
-            statuses={statuses}
-            targets={targetOptions.map((o) => ({
-              ...o, canInspectInventory: inspectable.has(o.seasonPlayerId),
-              untargetable: standing.get(o.seasonPlayerId)?.untargetable ?? false,
-            }))}
-            allowTargeting={iee.allowTargetingOthers}
-            selfPosition={seasonPlayer.position}
-            forbidden={standing.get(seasonPlayer.id)?.forbidItems ?? false}
-            deciding={decisionCards.length > 0 || reactionCards.length > 0 || choiceCard !== null}
-          />
-        ) : null}
+        equipment={inventory || wheel ? <div className="grid min-w-0 gap-4">
+          {inventory && (
+            <InventoryLauncher key="equipment" userId={user.id}
+              {...inventory.panel}
+              deciding={decisionCards.length > 0 || reactionCards.length > 0 || choiceCard !== null}
+            />
+          )}
+          {wheel && <EventWheel wheel={wheel} theme={resolveBoardTheme(season.config)} earnsStop={stops !== undefined} />}
+        </div> : null}
         challenges={iee?.enabled && challenges.length > 0 ? (
           <ChallengesPanel key="challenges" challenges={challenges} itemNames={itemNames} effectNames={effectNames}
             earnsStop={stops !== undefined} />
@@ -605,10 +544,18 @@ export default async function DashboardPage() {
           </section>
         ) : (
           <RollCard key="current-game"
+            difficultyChallenge={committed ? "accepted" : canCommit ? "available" : undefined}
             peers={peers}
-            bypass={seasonConfig.success ? bypassForPlayer(seasonConfig.data, seasonPlayer, cells) : undefined}
+            bypass={seasonConfig.success && !seasonConfig.data.board.crossroads
+              ? bypassForPlayer(seasonConfig.data, seasonPlayer, cells) : undefined}
+            fork={fork && {
+              ...fork,
+              cells: cells.filter((c) => c.position > fork.start && c.position < fork.end)
+                .map(({ position, cellType, config }) => ({ position, cellType, config })),
+            }}
             tacticalStops={stops && seasonConfig.success ? {
               available: stops.length, position: seasonPlayer.position, finish: seasonConfig.data.board.size - 1,
+              crossroads: seasonConfig.data.board.crossroads,
             } : undefined}
             seasonPlayerId={seasonPlayer.id}
             openRoll={
@@ -775,7 +722,9 @@ export default async function DashboardPage() {
                     tipEditor: roll.status === "passed" && !isBotUsername(user.username)
                       ? { body: tips.get(roll.id) ?? null, canShare: !!roll.game && inStandings }
                       : undefined,
-                    conditions: conditionsOf(roll.id),
+                    conditions: roll.maxDifficultyAcceptedAt
+                      ? [{ id: "max-difficulty", text: { ru: t.core.common.maxDifficulty }, from: null }, ...conditionsOf(roll.id)]
+                      : conditionsOf(roll.id),
                   };
                 })}
               />

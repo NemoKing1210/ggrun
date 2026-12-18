@@ -39,6 +39,17 @@ const render = (cfg: SeasonConfig, locale: Locale = "en") => {
 };
 
 describe("AutoRulesView — optional replacements and bypasses", () => {
+  it.each(["en", "ru", "uk"] as const)("explains real road choices separately from temporary bypasses in %s", (locale) => {
+    const cfg = config({});
+    const t = getDictionary(locale);
+    cfg.board = { ...cfg.board, crossroads: true };
+    cfg.iee = { ...cfg.iee, enabled: true, tacticalStops: true };
+    const html = render(cfg, locale);
+    expect(html).toContain(t.board.forks.rules);
+    expect(html).toContain(t.board.forks.exclusive);
+    expect(html).not.toContain(t.rules.bypassesRule);
+  });
+
   it.each(["en", "ru", "uk"] as const)("explains free replacements even with regular rerolls disabled in %s", (locale) => {
     const cfg = config({});
     const rules = getDictionary(locale).rules;

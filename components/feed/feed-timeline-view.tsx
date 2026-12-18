@@ -339,6 +339,7 @@ function EventLine({
           <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
           {t.actions.passed}
           {diceSuffix}
+          {p.maxDifficulty === true && <span className="ml-2 text-amber">{dict.core.common.maxDifficulty}</span>}
         </>
       );
     case "game_dropped":
@@ -347,6 +348,7 @@ function EventLine({
           <PlayerLink entry={entry} fallback={t.fallbackPlayer} botLabel={dict.core.common.bot} />
           {t.actions.dropped}
           {diceSuffix}
+          {p.maxDifficulty === true && <span className="ml-2 text-amber">{dict.core.common.maxDifficulty}</span>}
         </>
       );
     case "moved": {

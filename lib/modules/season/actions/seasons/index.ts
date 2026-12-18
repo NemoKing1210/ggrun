@@ -10,6 +10,7 @@ import {
   updateSeasonSettings,
 } from "@/lib/modules/season/service";
 import { SHORT_RUN_PRESET } from "@/lib/modules/season/short-run";
+import { LONG_RUN_PRESET } from "@/lib/modules/season/long-run";
 import { getCurrentUser } from "@/lib/infrastructure/auth/session";
 import { getT } from "@/lib/i18n/server";
 import { errorText } from "@/lib/i18n/errors";
@@ -29,10 +30,17 @@ export async function createSeasonAction(
     const map = readMapFields(formData);
     if ("error" in map) return { error: errorText((await getT()).t.core.errors, map.error) };
     const cloneBoardFromSeasonId = String(formData.get("cloneFrom") || "") || undefined;
-    const config = !cloneBoardFromSeasonId && formData.get("shortRun") === "1"
+    const preset = cloneBoardFromSeasonId ? undefined
+      : formData.get("longRun") === "1" ? LONG_RUN_PRESET
+      : formData.get("shortRun") === "1" ? SHORT_RUN_PRESET : undefined;
+    const config = preset
       ? {
-          ...SHORT_RUN_PRESET,
-          board: { ...SHORT_RUN_PRESET.board, ...map, ...(formData.get("shortRunBypasses") === "1" && { bypasses: true }) },
+          ...preset,
+          board: {
+            ...preset.board,
+            ...map,
+            ...(preset === SHORT_RUN_PRESET && formData.get("shortRunBypasses") === "1" && { bypasses: true }),
+          },
         }
       : Object.keys(map).length ? { board: map } : undefined;
     const id = await createSeason({

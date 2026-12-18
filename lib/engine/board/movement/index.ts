@@ -1,3 +1,4 @@
+import { DIFFICULTY_STEPS } from "../difficulty-challenge";
 import { rollDice } from "../../dice";
 import type {
   IeeModifiers,
@@ -127,6 +128,8 @@ export function resolveMovement(input: MovementInput): MovementResult & { signed
   if (outcome === "dropped" && config.dice.dropStreakMultiplier && streakDrop > 0) {
     magnitude *= streakDrop + 1;
   }
+  // Apply the stake once after any streak multiplier, before the route and landing rules.
+  if (input.maxDifficulty) magnitude += DIFFICULTY_STEPS;
   // Points lengthen the move in whichever direction it goes.
   if (balanceUsable) magnitude += balancePoints;
   const signedStep = back ? -magnitude : magnitude;

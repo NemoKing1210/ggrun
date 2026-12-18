@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowRightIcon, BookOpenIcon, XMarkIcon } from "@heroicons/react/24/outline";
-import { PeerInventoryButton } from "@/components/dashboard/PeerInventoryButton";
+import { PeerInventoryButton, PeerInventoryView, peerPanelClassName } from "@/components/dashboard/PeerInventoryButton";
 import { IeeArtTile } from "@/components/iee/IeeArtTile";
 import { AvatarBadge } from "@/components/ui/AvatarBadge";
 import { Modal } from "@/components/ui/Modal";
@@ -16,7 +16,8 @@ import type { AdventureCell, AdventurePlayer, Landscape } from "./layout";
 
 export type MapReferenceTarget =
   | { kind: "landmark"; landscape: Landscape; from: number; to: number }
-  | { kind: "players" | "objects"; position: number }
+  | { kind: "players"; position: number; peerId?: string }
+  | { kind: "objects"; position: number }
   | { kind: "guide" };
 
 type Props = {
@@ -28,6 +29,7 @@ type Props = {
   loop: boolean;
   rulesHref: string;
   field?: boolean;
+  preview?: boolean;
 };
 
 const subheading = "mb-2 font-display text-sm font-semibold uppercase tracking-wide text-foreground";
@@ -58,6 +60,36 @@ export function MapObjectList({ objects }: { objects: readonly BoardObjectView[]
   );
 }
 
+function MapPlayerDetails({ player }: { player: AdventurePlayer }) {
+  const { t } = useI18n();
+  const game = player.currentGame;
+  const title = game?.title || t.board.live.unknownGame;
+  return (
+    <>
+      <div className="flex flex-wrap gap-x-3 text-xs text-dim">
+        {player.status && <span>{t.core.playerStatuses[player.status]}</span>}
+        {player.balancePoints != null && <span>{t.board.cell.balance} · {player.balancePoints}</span>}
+        {!!player.streakPass && <span>{t.board.cell.streakPass} · {player.streakPass}</span>}
+        {!!player.streakDrop && <span>{t.board.cell.streakDrop} · {player.streakDrop}</span>}
+      </div>
+      {game ? (
+        <div className="mt-2">
+          <p className="font-mono text-[10px] uppercase tracking-wide text-dim">{t.board.roster.colGame}</p>
+          {game.description || game.platform || game.genres.length ? (
+            <details className="mt-0.5">
+              <summary className="cursor-pointer py-1 text-sm font-semibold text-amber">{title}</summary>
+              <div className="space-y-2 border-l-2 border-amber/50 pl-3 text-sm leading-relaxed">
+                {(game.platform || game.genres.length > 0) && <p className="text-xs text-dim">{[game.platform, ...game.genres].filter(Boolean).join(" · ")}</p>}
+                {game.description && <p className="whitespace-pre-line">{game.description}</p>}
+              </div>
+            </details>
+          ) : <p className="text-sm">{title}</p>}
+        </div>
+      ) : game === null && <p className="mt-2 text-xs text-dim">{t.board.roster.colGame} {t.board.roster.noGame}</p>}
+    </>
+  );
+}
+
 export function MapPlayerList({ players }: { players: readonly AdventurePlayer[] }) {
   const { t, locale } = useI18n();
   if (!players.length) return <p className="text-sm text-dim">{t.board.cell.nobody}</p>;
@@ -66,8 +98,6 @@ export function MapPlayerList({ players }: { players: readonly AdventurePlayer[]
       {players.map((player) => {
         const name = player.displayName || player.username;
         const profile = `/players/${encodeURIComponent(player.username)}`;
-        const game = player.currentGame;
-        const title = game?.title || t.board.live.unknownGame;
         return (
           <li key={player.seasonPlayerId} className="flex items-start gap-3 py-3">
             {player.lastSeenAt === undefined
@@ -81,26 +111,7 @@ export function MapPlayerList({ players }: { players: readonly AdventurePlayer[]
                 </Link>
                 {player.canInspectInventory && <PeerInventoryButton player={player} />}
               </div>
-              <div className="flex flex-wrap gap-x-3 text-xs text-dim">
-                {player.status && <span>{t.core.playerStatuses[player.status]}</span>}
-                {player.balancePoints != null && <span>{t.board.cell.balance} · {player.balancePoints}</span>}
-                {!!player.streakPass && <span>{t.board.cell.streakPass} · {player.streakPass}</span>}
-                {!!player.streakDrop && <span>{t.board.cell.streakDrop} · {player.streakDrop}</span>}
-              </div>
-              {game ? (
-                <div className="mt-2">
-                  <p className="font-mono text-[10px] uppercase tracking-wide text-dim">{t.board.roster.colGame}</p>
-                  {game.description || game.platform || game.genres.length ? (
-                    <details className="mt-0.5">
-                      <summary className="cursor-pointer py-1 text-sm font-semibold text-amber">{title}</summary>
-                      <div className="space-y-2 border-l-2 border-amber/50 pl-3 text-sm leading-relaxed">
-                        {(game.platform || game.genres.length > 0) && <p className="text-xs text-dim">{[game.platform, ...game.genres].filter(Boolean).join(" · ")}</p>}
-                        {game.description && <p className="whitespace-pre-line">{game.description}</p>}
-                      </div>
-                    </details>
-                  ) : <p className="text-sm">{title}</p>}
-                </div>
-              ) : game === null && <p className="mt-2 text-xs text-dim">{t.board.roster.colGame} {t.board.roster.noGame}</p>}
+              <MapPlayerDetails player={player} />
             </div>
           </li>
         );
@@ -109,17 +120,27 @@ export function MapPlayerList({ players }: { players: readonly AdventurePlayer[]
   );
 }
 
-export function MapReferenceDialog({ target, onClose, cells, players, objects, loop, rulesHref, field }: Props) {
+export function MapReferenceDialog({ target, onClose, cells, players, objects, loop, rulesHref, field, preview }: Props) {
   const { t } = useI18n();
   const { reference, adventure } = t.board;
+  // Follow the selected participant across live updates, even if a different player takes the stop.
+  const peer = target?.kind === "players" && target.peerId
+    ? players.find((player) => player.seasonPlayerId === target.peerId && player.canInspectInventory)
+    : undefined;
   let title: string = reference.guide;
   if (target?.kind === "landmark") title = adventure.landscapes[target.landscape];
   if (target?.kind === "objects") title = format(reference.objectsButton, { n: target.position });
-  if (target?.kind === "players") title = format(reference.playersButton, { n: target.position });
+  if (target?.kind === "players") title = peer
+    ? format(t.iee.panel.peer.title, { name: peer.displayName || peer.username })
+    : format(reference.playersButton, { n: target.position });
 
   return (
-    <Modal open={target !== null} onClose={onClose} labelledBy={title}>
-      {target && <>
+    <Modal open={target !== null} onClose={onClose} labelledBy={title} panelClassName={peer ? peerPanelClassName : undefined}>
+      {peer ? (
+        <PeerInventoryView key={peer.seasonPlayerId} player={peer} title={title} onClose={onClose}>
+          <div className="mb-3 break-words"><MapPlayerDetails player={peer} /></div>
+        </PeerInventoryView>
+      ) : target && <>
         <header className="mb-4 flex items-start justify-between gap-3">
           <h3 className="min-w-0 break-words font-display text-xl uppercase tracking-wide">{title}</h3>
           <button type="button" onClick={onClose} aria-label={t.core.dashboard.close} className="hud-btn inline-grid min-h-11 min-w-11 shrink-0 place-items-center">
@@ -163,9 +184,13 @@ export function MapReferenceDialog({ target, onClose, cells, players, objects, l
           </dl>
         </>}
         <footer className="mt-4">
-          <Link href={rulesHref} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-amber hover:underline">
+          {preview ? <>
+            <h4 className={subheading}>{t.board.forks.route}</h4>
+            <p>{t.board.forks.demoHint}</p>
+            <p className="mt-2">{t.board.forks.details} {t.board.forks.rules}</p>
+          </> : <Link href={rulesHref} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-amber hover:underline">
             <BookOpenIcon className="size-4" aria-hidden />{reference.rules}<ArrowRightIcon className="size-3.5" aria-hidden />
-          </Link>
+          </Link>}
         </footer>
       </>}
     </Modal>

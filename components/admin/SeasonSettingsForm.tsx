@@ -57,6 +57,7 @@ import { DEFAULT_SEASON_CONFIG } from "@/lib/engine";
 import { resolveBoardTheme } from "@/lib/engine/config/board-theme";
 import { routeFromTemplate } from "@/lib/engine/board/route";
 import { plannedBypassRanges } from "@/lib/engine/board/bypass";
+import { courseForks } from "@/lib/engine/board/forks";
 import { chapterLayoutChanged } from "@/lib/engine/board/milestones";
 import { expeditionChanged } from "@/lib/engine/board/expedition";
 import { BoardRouteEditor } from "./BoardRouteEditor";
@@ -242,10 +243,15 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
   const movedChapters = !isNewSeason && chapterLayoutChanged(initialConfig, cfg);
   const movedSites = !isNewSeason && expeditionChanged(initialConfig, cfg);
   const bypassRanges = plannedBypassRanges(cfg);
+  const forked = !!cfg.board.crossroads;
+  const forksLocked = !isNewSeason && initialConfig.board.crossroads;
+  const forks = courseForks({ ...cfg.board, crossroads: true });
+  const canAddForks = !cfg.board.bypasses && forks.length > 0;
   const setBoard = (patch: Partial<SeasonConfig["board"]>) =>
     updateCfg((c) => {
       const board = { ...c.board, ...patch };
       if (patch.bypasses === false) delete board.bypasses;
+      if (patch.crossroads === false) delete board.crossroads;
       return { ...c, board };
     });
   const setDice = (patch: Partial<SeasonConfig["dice"]>) =>
@@ -288,23 +294,27 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
     setTplSnapshot(null);
   };
 
-  /** Resets the current stage to defaults; first click arms, second confirms. */
+  /** Preserve the course and commitments that a live season can no longer change. */
+  const resetCurrentStage = (c: SeasonConfig) => {
+    const reset = resetStageOfConfig(c, activeTab);
+    if (activeTab === "board" && c.board.route) reset.board = { ...reset.board, route: routeFromTemplate("trail") };
+    if (activeTab === "board" && forksLocked) {
+      reset.board = { ...reset.board, size: initialConfig.board.size, loop: initialConfig.board.loop, crossroads: true };
+    }
+    if (!isNewSeason && activeTab === "iee") {
+      if (initialConfig.iee.routeChapters) reset.iee = { ...reset.iee, routeChapters: true };
+      if (initialConfig.iee.expedition) reset.iee = { ...reset.iee, expedition: initialConfig.iee.expedition };
+    }
+    return reset;
+  };
+
+  /** First click arms the reset, the second confirms it. */
   const handleResetStage = () => {
     if (resetArmed !== activeTab) {
       setResetArmed(activeTab);
       return;
     }
-    updateCfg((c) => {
-      const reset = resetStageOfConfig(c, activeTab);
-      if (activeTab === "board" && c.board.route) reset.board = { ...reset.board, route: routeFromTemplate("trail") };
-      if (!isNewSeason && initialConfig.iee.routeChapters && activeTab === "iee") {
-        reset.iee = { ...reset.iee, routeChapters: true };
-      }
-      if (!isNewSeason && initialConfig.iee.expedition && activeTab === "iee") {
-        reset.iee = { ...reset.iee, expedition: initialConfig.iee.expedition };
-      }
-      return reset;
-    });
+    updateCfg(resetCurrentStage);
     if (activeTab === "templates") setTplSnapshot(null);
     if (activeTab === "iee") updateCatalog([]);
     if (activeTab === "rules") {
@@ -347,6 +357,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
     formData.set("board_size", String(cfg.board.size));
     formData.set("board_loop", cfg.board.loop ? "true" : "false");
     formData.set("board_bypasses", cfg.board.bypasses ? "true" : "false");
+    formData.set("board_crossroads", forked ? "true" : "false");
     formData.set("board_bonusCount", String(cfg.board.bonusCount));
     formData.set("board_penaltyCount", String(cfg.board.penaltyCount));
     formData.set("board_teleportCount", String(cfg.board.teleportCount));
@@ -646,7 +657,8 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
                 onRouteChange={(route) => setBoard({ route })} onThemeChange={(visualTheme) => setBoard({ visualTheme })} />
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 <Field label={t.admin.settings.boardSizeLabel} hint={t.admin.settings.boardSizeHint}>
-                  <Range min={10} max={100} value={cfg.board.size} onChange={(e) => setBoard({ size: Number(e.target.value) })} />
+                  <Range min={forked ? 11 : 10} max={200} disabled={forksLocked}
+                    value={cfg.board.size} onChange={(e) => setBoard({ size: Number(e.target.value) })} />
                   <span className="text-amber font-mono text-center text-lg block">{cfg.board.size}</span>
                 </Field>
                 <Field label={t.admin.settings.distributionLabel} hint={t.admin.settings.distributionHint}>
@@ -661,6 +673,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
                 <div className="mt-6">
                   <Switch
                     checked={cfg.board.loop}
+                    disabled={forked}
                     onChange={(v) => setBoard({ loop: v })}
                     label={t.admin.settings.loopLabel}
                     description={t.admin.settings.loopDescription}
@@ -670,13 +683,63 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
 
               <div className="hud-card space-y-2 p-4">
                 <Switch
+                  checked={forked}
+                  disabled={!isNewSeason || (!forked && !canAddForks)}
+                  onChange={(v) => setBoard({ crossroads: v })}
+                  label={t.admin.settings.forksLabel}
+                />
+                <p className="text-sm leading-snug text-zinc-300">
+                  {!isNewSeason ? t.admin.settings.forksLocked
+                    : !canAddForks ? t.admin.settings.forksUnavailable : t.admin.settings.forksHint}
+                </p>
+                {isNewSeason && forked !== !!baseline.config.board.crossroads && cfg.board.distribution !== "manual" && (
+                  <p role="alert" className="text-sm text-amber">{t.admin.settings.forksRegenerate}</p>
+                )}
+                {forked && (
+                  <>
+                    {!isNewSeason && <p className="text-sm leading-snug text-zinc-300">{t.admin.settings.forksHint}</p>}
+                    {cfg.board.distribution !== "manual" && Math.min(cfg.board.bonusCount, cfg.board.penaltyCount) < forks.length && (
+                      <p className="text-sm text-amber">{t.admin.settings.forksEffects}</p>
+                    )}
+                    <details className="border-t border-dim/30">
+                      <summary className="cursor-pointer py-2 text-sm text-amber">
+                        {format(t.admin.settings.forksPreview, { count: forks.length })}
+                      </summary>
+                      <table className="w-full table-fixed text-center text-sm [overflow-wrap:anywhere]">
+                        <thead className="text-dim">
+                          <tr>
+                            <th scope="col">{t.admin.settings.forkStart}</th>
+                            <th scope="col">{t.admin.settings.forkMain}</th>
+                            <th scope="col">{t.admin.settings.forkShort}</th>
+                            <th scope="col">{t.admin.settings.forkEnd}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="font-mono text-xs">
+                          {forks.map(({ start, mainEnd, end }) => (
+                            <tr key={start} className="border-t border-dim/15">
+                              <th scope="row" className="py-1">{start}</th>
+                              <td className="text-emerald-300">{start + 1}–{mainEnd}</td>
+                              <td className="text-orange-300">{mainEnd + 1}–{end - 1}</td>
+                              <td>{end}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </details>
+                  </>
+                )}
+              </div>
+
+              <div className="hud-card space-y-2 p-4">
+                <Switch
                   checked={!!cfg.board.bypasses}
-                  disabled={cfg.board.loop}
+                  disabled={cfg.board.loop || forked}
                   onChange={(v) => setBoard({ bypasses: v })}
                   label={t.admin.settings.bypassesLabel}
                 />
                 <p className="text-sm leading-snug text-zinc-300">
-                  {cfg.board.loop ? t.admin.settings.bypassesLoop : t.admin.settings.bypassesDescription}
+                  {forked ? t.admin.settings.forksExclusive
+                    : cfg.board.loop ? t.admin.settings.bypassesLoop : t.admin.settings.bypassesDescription}
                 </p>
                 {!cfg.board.loop && cfg.board.bypasses && (
                   <div className="space-y-2 border-l-2 border-amber/60 pl-3 text-sm leading-snug text-zinc-300">
@@ -707,7 +770,7 @@ export default function SeasonSettingsForm({ seasonId, initialConfig, initialRul
                     <Input
                       type="number"
                       min={0}
-                      max={cfg.board.size}
+                      max={Math.min(cfg.board.size, 100)}
                       value={cfg.board[f.key as keyof SeasonConfig["board"]] as number}
                       onChange={(e) => setBoard({ [f.key]: Number(e.target.value) } as never)}
                     />

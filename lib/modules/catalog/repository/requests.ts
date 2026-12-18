@@ -146,6 +146,7 @@ export async function getCompletionRequestById(id: string): Promise<CompletionRe
 }
 
 export type PendingCompletionRow = CompletionRequest & {
+  maxDifficulty: boolean;
   userId: string;
   username: string;
   displayName: string | null;
@@ -189,6 +190,7 @@ export async function listPendingCompletionRequests(): Promise<PendingCompletion
   const rows = await db
     .select({
       request: completionRequests,
+      maxDifficulty: sql<boolean>`${gameRolls.maxDifficultyAcceptedAt} is not null`,
       userId: users.id,
       username: users.username,
       displayName: users.displayName,
@@ -206,6 +208,7 @@ export async function listPendingCompletionRequests(): Promise<PendingCompletion
     .orderBy(desc(completionRequests.requestedAt));
   return rows.map((r) => ({
     ...r.request,
+    maxDifficulty: r.maxDifficulty,
     userId: r.userId,
     username: r.username,
     displayName: r.displayName,

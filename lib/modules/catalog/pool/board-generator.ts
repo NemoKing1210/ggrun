@@ -1,4 +1,5 @@
 import { findBypass, plannedBypassRanges } from "@/lib/engine/board/bypass";
+import { courseForks, type Fork } from "@/lib/engine/board/forks";
 import type { CellType, SeasonConfig } from "@/lib/engine/types";
 
 /**
@@ -37,8 +38,11 @@ export function generateBoardCells(
   while (pool.length < innerSize) pool.push("normal");
 
   // shuffle/distribute according to distribution
+  const forks = distribution === "manual" ? [] : courseForks(config.board);
   let ordered: CellType[] = pool;
-  if (distribution === "random") {
+  if (forks.length) {
+    ordered = arrangeForks(pool, forks, distribution, rng);
+  } else if (distribution === "random") {
     ordered = shuffle(pool, rng);
   } else if (distribution === "even") {
     ordered = evenSpread(pool);
@@ -46,7 +50,7 @@ export function generateBoardCells(
     ordered = clustered(pool);
   } // manual -> keep creation order (still randomized pool but caller may override)
 
-  const forkCells = arrangeBypasses(config, ordered);
+  const bypassCells = config.board.crossroads ? new Set<number>() : arrangeBypasses(config, ordered);
 
   // Build board
   for (let pos = 0; pos < size; pos++) {
@@ -61,10 +65,18 @@ export function generateBoardCells(
 
     const cfg: Record<string, unknown> = {};
     if (type === "bonus") cfg.amount = 2 + Math.floor(rng() * 3); // 2-4
-    if (type === "penalty") cfg.amount = 2 + Math.floor(rng() * 3);
+    if (type === "penalty") {
+      cfg.amount = 2 + Math.floor(rng() * 3);
+      // Shortcuts always risk a step. Keep shared hazards meaningful when the roll spends all points.
+      const spendsBalance = config.points.bonusAddsToRollOnPass && config.points.resetBalanceAfterUse;
+      if (forks.length && (spendsBalance || forks.some((f) => pos > f.mainEnd && pos < f.end))) cfg.steps = 1;
+    }
     // Keep the trade meaningful even on the first roll at zero points.
-    if (!config.points.bonusAddsToRollOnPass && forkCells.has(pos)) cfg.steps = 1;
-    if (type === "teleport" && size > 3) cfg.target = teleportTarget(pos, size, rng);
+    if (!config.points.bonusAddsToRollOnPass && bypassCells.has(pos)) cfg.steps = 1;
+    if (type === "teleport" && size > 3) {
+      const reach = config.dice.passDiceCount * config.dice.sides;
+      cfg.target = forks.length ? forkPortalTarget(pos, ordered, forks, reach, rng) : teleportTarget(pos, size, rng);
+    }
 
     cells.push({
       position: pos,
@@ -75,6 +87,66 @@ export function generateBoardCells(
   }
 
   return cells;
+}
+
+/** Spend the host's capped pool on the two paths first, then on the stretches everyone travels. */
+function arrangeForks(
+  pool: CellType[], forks: Fork[], distribution: SeasonConfig["board"]["distribution"], rng: () => number,
+): CellType[] {
+  const remaining = cellTypeCounts(pool);
+  const result = Array<CellType>(pool.length).fill("normal");
+  const positions = pool.map((_, i) => i + 1);
+  const shared = positions.filter((n) => !forks.some((f) => n > f.start && n < f.end));
+  const main = positions.filter((n) => forks.some((f) => n > f.start && n <= f.mainEnd));
+  const short = positions.filter((n) => forks.some((f) => n > f.mainEnd && n < f.end));
+  const junction = (n: number) => forks.some((f) => f.start === n || f.end === n);
+  function place(type: CellType, candidates: number[], limit = Infinity) {
+    const free = candidates.filter((n) => result[n - 1] === "normal");
+    const count = Math.min(remaining[type] ?? 0, free.length, limit);
+    if (count <= 0) return 0;
+    const middle = (pool.length + 1) / 2;
+    const slots = distribution === "random" ? shuffle(free, rng) : free;
+    if (distribution === "clustered") slots.sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+    for (let i = 0; i < count; i++) {
+      const index = distribution === "even" ? Math.floor((i + 0.5) * slots.length / count) : i;
+      result[slots[index] - 1] = type;
+    }
+    remaining[type] -= count;
+    return count;
+  }
+
+  // Keep enough common slots for signs that cannot fit on their own lanes.
+  const overflow = Math.max(0, (remaining.bonus ?? 0) - main.length) + Math.max(0, (remaining.penalty ?? 0) - short.length);
+  const flexible = shared.length - overflow;
+  const portals = place("teleport", shared.filter((n) => !junction(n)), flexible);
+  const events = place("event", shared, flexible - portals);
+
+  // Vary the landing that pays out or costs a step.
+  const offset = (i: number, length: number) => distribution === "random" ? Math.floor(rng() * length) : i % length;
+  place("bonus", forks.map((f, i) => f.start + 1 + offset(i, f.mainEnd - f.start)));
+  place("penalty", forks.map((f, i) => f.mainEnd + 1 + offset(i, f.end - f.mainEnd - 1)));
+
+  // On crowded maps, spend excess signs on their own lanes before using a shared slot.
+  const needed = (remaining.bonus ?? 0) + (remaining.penalty ?? 0) - (shared.length - portals - events);
+  const extraBonuses = place("bonus", main, needed);
+  place("penalty", short, needed - extraBonuses);
+  place("bonus", shared);
+  place("penalty", shared);
+  // Extreme counts can exhaust the preferred slots. Never discard an allocated cell.
+  place("teleport", positions.filter((n) => !junction(n)));
+  for (const type of ["bonus", "penalty", "teleport", "event"] as const) place(type, positions);
+  return result;
+}
+
+/** Prefer a short hop along the common path. Do not send a runner straight to the finish. */
+function forkPortalTarget(position: number, inner: CellType[], forks: Fork[], reach: number, rng: () => number) {
+  const possible = inner.map((_, i) => i + 1).filter((n) => n !== position);
+  const local = possible.filter((n) => Math.abs(n - position) <= reach);
+  const clear = local.filter((n) => inner[n - 1] !== "teleport");
+  const shared = clear.filter((n) => !forks.some((f) => n > f.start && n < f.end));
+  const spaced = shared.filter((n) => Math.abs(n - position) >= 3);
+  const choices = [spaced, shared, clear, local, possible].find((list) => list.length)!;
+  return choices[Math.floor(rng() * choices.length)];
 }
 
 /**
@@ -217,7 +289,8 @@ function clustered(pool: CellType[]): CellType[] {
  */
 export function boardShapeOf(board: SeasonConfig["board"]) {
   const { size, loop, bonusCount, penaltyCount, teleportCount, eventCount, distribution } = board;
-  return { size, loop, bonusCount, penaltyCount, teleportCount, eventCount, distribution };
+  const crossroads = !!board.crossroads && !loop && distribution !== "manual";
+  return { size, loop, bonusCount, penaltyCount, teleportCount, eventCount, distribution, crossroads };
 }
 
 /** True when two board configs would produce a different layout. */

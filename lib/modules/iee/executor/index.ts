@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { EventType } from "@/lib/infrastructure/events";
+import { forkWalk, signedStepsTo } from "@/lib/engine/board/forks";
 import type {
   CopyItemIntent,
   DecideIntent,
@@ -89,6 +90,7 @@ export type IeeFeedEntry = { eventType: EventType; payload: Record<string, unkno
 export interface BoardInfo {
   size: number;
   loop: boolean;
+  crossroads?: boolean;
   /** The finish cell; null on a board without one. */
   finishAt: number | null;
 }
@@ -2403,6 +2405,7 @@ export async function settleGameChoice(
  * loop and stops at the last cell otherwise.
  */
 export function outOfTurnLanding(board: BoardInfo | null, from: number, by: number): number {
+  if (board?.crossroads && !board.loop) return forkWalk(board, from, by).at(-1) ?? from;
   const raw = from + by;
   if (by <= 0) return Math.max(0, raw);
   if (!board) return raw;
@@ -2465,7 +2468,7 @@ export async function movePlayer(
   } else if ("player" in to) {
     const target = placeOf(to.player);
     if (!target) return nothing("unknown_player");
-    planned.push({ place: mover, to: to.at === "cell" ? target.position : Math.max(0, target.position - 1) });
+    planned.push({ place: mover, to: to.at === "cell" ? target.position : outOfTurnLanding(board, target.position, -1) });
   } else if ("lastMoveStart" in to) {
     const from = await ctx.store.lastMoveStart(mover.id);
     if (from === null) return nothing("no_last_move");
@@ -2473,7 +2476,8 @@ export async function movePlayer(
   } else if ("halfwayTo" in to) {
     const target = placeOf(to.halfwayTo);
     if (!target || target.position <= mover.position) return nothing("not_behind");
-    planned.push({ place: mover, to: mover.position + Math.floor((target.position - mover.position) / 2) });
+    const gap = board ? signedStepsTo(board, mover.position, target.position) : target.position - mover.position;
+    planned.push({ place: mover, to: outOfTurnLanding(board, mover.position, Math.floor(gap / 2)) });
   } else {
     const other = pick(to.swapWith);
     if (!other) return nothing(typeof to.swapWith === "string" ? "unknown_player" : "nobody_behind");
@@ -2485,10 +2489,15 @@ export async function movePlayer(
   const entry = ctx.registry.get(intent.key);
   const feed: IeeFeedEntry[] = [];
   /** A move made that many times as long, from where it starts — back never past the first cell. */
-  const stretch = (move: (typeof planned)[number], factor: number) => ({
-    ...move,
-    to: outOfTurnLanding(board, move.place.position, (move.to - move.place.position) * factor),
-  });
+  const stretch = (move: (typeof planned)[number], factor: number) => {
+    const from = move.place.position;
+    // Keep an absolute target on its own lane, then extend the move from there.
+    if (board?.crossroads && !board.loop) {
+      const steps = signedStepsTo(board, from, move.to);
+      return { ...move, to: outOfTurnLanding(board, move.to, steps * (factor - 1)) };
+    }
+    return { ...move, to: outOfTurnLanding(board, from, (move.to - from) * factor) };
+  };
   if ((input.factor ?? 1) > 1 && planned.length === 1) planned[0] = stretch(planned[0]!, input.factor!);
   // A move back is put to the entries of whoever it moves (§6.13); a swap moves both or neither.
   if (input.arrival && (input.arrival.reactions ?? 0) < MAX_CHAIN_DEPTH) {

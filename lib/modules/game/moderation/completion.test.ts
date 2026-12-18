@@ -126,6 +126,7 @@ function gameRoll(overrides: Partial<GameRoll> = {}): GameRoll {
     status: "in_progress",
     hoursSpent: null,
     difficultyLevel: null,
+    maxDifficultyAcceptedAt: null,
     notes: null,
     rating: null,
     postponedUntilSeq: null,

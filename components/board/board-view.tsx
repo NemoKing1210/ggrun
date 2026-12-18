@@ -4,6 +4,8 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import { createPortal } from "react-dom";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import Link from "next/link";
+import { BoardBar } from "./BoardBar";
+import type { BoardCharacterProps } from "./BoardCharacter";
 import {
   ArrowPathIcon,
   ArrowRightIcon,
@@ -387,6 +389,11 @@ function RollAge({ rolledAt }: { rolledAt: string }) {
 }
 
 export function BoardView({
+  seasonTitle,
+  seasonSlug,
+  character,
+  seasonStatus,
+  seasonNav,
   cells,
   players,
   rolls,
@@ -406,6 +413,11 @@ export function BoardView({
   sites,
   objects = [],
 }: {
+  seasonTitle?: string;
+  seasonSlug?: string;
+  character?: BoardCharacterProps;
+  seasonStatus?: ReactNode;
+  seasonNav?: ReactNode;
   cells: BoardCell[];
   players: BoardPlayer[];
   seasonId: string;
@@ -427,7 +439,9 @@ export function BoardView({
   objects?: BoardObjectView[];
 }) {
   const { t, locale } = useI18n();
-  const [mode, setMode] = useState<ViewMode>("adventure");
+  const [savedMode, setMode] = useState<ViewMode>("adventure");
+  // The straight tracks in the scenery and list views would connect the two lanes.
+  const mode = rules?.crossroads && savedMode !== "grid" ? "adventure" : savedMode;
   const { goal, setGoal } = useFieldGoal(seasonId, focusPlayerId);
   const usesRoute = mode === "adventure" || mode === "scenery";
   const [selectedPos, setSelectedPos] = useState<number | null>(null);
@@ -555,42 +569,297 @@ export function BoardView({
   const rows: BoardCell[][] = [];
   for (let i = 0; i < cells.length; i += cols) rows.push(cells.slice(i, i + cols));
 
+  const views = (
+    <div className="board-modes flex flex-wrap gap-1 border border-[#3d3d34] bg-raised p-1 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
+      {([
+        ["adventure", MapIcon], ["scenery", PhotoIcon], ["grid", Squares2X2Icon], ["linear", QueueListIcon],
+      ] as const).filter(([value]) => !rules?.crossroads || value === "adventure" || value === "grid").map(([value, Icon]) => (
+        <button
+          key={value}
+          type="button"
+          onClick={() => changeMode(value)}
+          aria-pressed={mode === value}
+          aria-label={t.board.view[value]} title={t.board.view[value]}
+          className={`inline-flex min-h-10 items-center gap-1.5 px-2.5 font-display text-xs uppercase tracking-wider transition-colors [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] sm:px-3 ${mode === value ? "bg-amber text-black" : "text-dim hover:bg-white/5 hover:text-foreground"}`}
+        >
+          <Icon className="size-4 shrink-0" aria-hidden />
+          <span>{t.board.view[value]}</span>
+        </button>
+      ))}
+    </div>
+  );
+  const progress = lighthouse || sites?.length ? <>
+    <Lighthouse progress={lighthouse} participant={!!focusPlayerId} />
+    {sites?.length ? <ExpeditionPanel sites={sites} /> : null}
+  </> : null;
+  const report = (
+    <div className="flex flex-col gap-5">
+      {seasonNav}
+      {/* Event status */}
+      <section aria-label={t.board.stats.title}>
+        <motion.div
+          className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7"
+          variants={{ hidden: {}, show: { transition: { staggerChildren: 0.05 } } }}
+          initial="hidden"
+          animate="show"
+        >
+          <UptimeTile seasonStartedAt={seasonStartedAt} />
+          <StatTile
+            label={t.board.stats.participants}
+            value={`${activeCount}/${players.length}`}
+            icon={UserGroupIcon}
+          />
+          <StatTile
+            label={t.board.stats.moves}
+            value={String(stats.totalMoves)}
+            icon={SignalIcon}
+          />
+          <StatTile
+            label={t.board.stats.passed}
+            value={String(stats.passedRolls)}
+            accent
+            icon={CheckCircleIcon}
+          />
+          <StatTile
+            label={t.board.stats.dropped}
+            value={String(stats.droppedRolls)}
+            icon={XCircleIcon}
+          />
+          <StatTile
+            label={t.board.stats.rerolls}
+            value={String(stats.rerolls)}
+            icon={ArrowPathIcon}
+          />
+          <StatTile
+            label={t.board.stats.leader}
+            value={leader ? (leader.displayName ?? leader.username) : t.board.stats.noLeader}
+            accent
+            icon={TrophyIcon}
+          />
+        </motion.div>
+      </section>
+
+      {/* Roster: all participants + current game + status */}
+      <section aria-label={t.board.roster.title} className="hud-card p-3 sm:p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="flex items-center gap-2 font-display text-sm uppercase tracking-widest">
+            <UserGroupIcon className="size-4 text-amber" aria-hidden />
+            {t.board.roster.title}
+            <span className="hidden font-mono text-[10px] tracking-widest text-dim sm:inline">
+              — {t.board.roster.hint}
+            </span>
+          </h2>
+          <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
+            {t.board.stats.participants} · {players.length}
+          </span>
+        </div>
+        {players.length === 0 ? (
+          <p className="border border-dashed border-dim/20 bg-background/40 px-3 py-6 text-center font-mono text-xs tracking-wide text-dim">
+            {t.board.roster.noGame}
+          </p>
+        ) : (
+          <>
+            {/* header row - desktop */}
+            <div className="hidden grid-cols-[1fr_110px_70px_1.6fr] gap-2 border-b border-[#2a2a22] pb-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-dim sm:grid">
+              <span>{t.board.roster.colPlayer}</span>
+              <span>{t.board.roster.colStatus}</span>
+              <span className="text-center">{t.board.roster.colPosition}</span>
+              <span>{t.board.roster.colGame}</span>
+            </div>
+            <ul className="divide-y divide-[#1e1e18]">
+              {(() => {
+                const rollByUser: Record<string, BoardRoll> = {};
+                for (const r of rolls) rollByUser[r.username] = r;
+                return players.map((p) => {
+                  const roll = rollByUser[p.username] ?? null;
+                  const statusLabel =
+                    (t.core.playerStatuses as Record<string, string>)[p.status] ?? p.status;
+                  return (
+                    <motion.li
+                      layout
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.18, ease: "easeOut" }}
+                      key={p.username}
+                      className="grid grid-cols-1 gap-2 py-2.5 sm:grid-cols-[1fr_110px_70px_1.6fr] sm:items-start sm:gap-3 sm:py-3"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <AvatarWithPresence
+                          lastSeenAt={p.lastSeenAt}
+                          size="sm"
+                          locale={locale}
+                          href={`/players/${p.username}`}
+                        >
+                          <Avatar
+                            username={p.username}
+                            displayName={p.displayName}
+                            avatarUrl={p.avatarUrl}
+                          />
+                        </AvatarWithPresence>
+                        <div className="min-w-0">
+                          <Link
+                            href={`/players/${p.username}`}
+                            className="block truncate font-mono text-xs font-semibold tracking-wide text-foreground hover:text-amber hover:underline"
+                          >
+                            {p.displayName ?? p.username}
+                          </Link>
+                          <span className="truncate font-mono text-[10px] tracking-wide text-dim">
+                            @{p.username}
+                          </span>
+                          {isBotUsername(p.username) ? (
+                            <BotBadge label={t.core.common.bot} />
+                          ) : null}
+                          <EffectBadges badges={p.effects} locale={locale} className="mt-1" />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-start">
+                        <span className="font-mono text-[10px] uppercase tracking-widest text-dim sm:hidden">
+                          {t.board.roster.colStatus}
+                        </span>
+                        <span className="inline-flex border border-dim/30 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-widest text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
+                          {statusLabel}
+                        </span>
+                        {p.canInspectInventory && <PeerInventoryButton player={p} compact />}
+                      </div>
+                      <div className="flex items-center gap-2 sm:justify-center">
+                        <span className="font-mono text-[10px] uppercase tracking-widest text-dim sm:hidden">
+                          {t.board.roster.colPosition}
+                        </span>
+                        <span className="ammo-counter text-sm text-amber">#{p.position}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 sm:hidden">
+                          <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
+                            {t.board.roster.colGame}
+                          </span>
+                        </div>
+                        {roll ? (
+                          <div className="flex gap-2.5">
+                            {roll.coverUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={roll.coverUrl}
+                                alt={roll.gameTitle ?? ""}
+                                className="h-[76px] w-[56px] shrink-0 border border-[#3d3d34] object-cover [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]"
+                              />
+                            ) : (
+                              <span className="flex h-[76px] w-[56px] shrink-0 items-center justify-center border border-[#3d3d34] bg-raised [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
+                                <PuzzlePieceIcon className="size-5 text-dim/40" aria-hidden />
+                              </span>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className="truncate text-sm font-semibold leading-tight text-foreground"
+                                title={roll.gameTitle ?? undefined}
+                              >
+                                {roll.gameTitle ?? t.board.live.unknownGame}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                {roll.platform ? (
+                                  <span className="border border-dim/40 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] leading-none uppercase tracking-widest text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
+                                    {roll.platform}
+                                  </span>
+                                ) : null}
+                                {roll.releasedAt ? (
+                                  <span className="border border-dim/30 bg-background/40 px-1.5 py-0.5 font-mono text-[10px] leading-none text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
+                                    {new Date(roll.releasedAt).getFullYear()}
+                                  </span>
+                                ) : null}
+                                {roll.playtimeHours ? (
+                                  <span className="font-mono text-[10px] leading-none text-dim">
+                                    ≈{roll.playtimeHours}h
+                                  </span>
+                                ) : null}
+                                {roll.metacritic ? (
+                                  <span className="inline-flex items-center gap-1 border border-amber/30 bg-amber/10 px-1.5 py-0.5 font-mono text-[10px] leading-none text-amber [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
+                                    ★ {roll.metacritic}
+                                  </span>
+                                ) : null}
+                                <span
+                                  className={`border px-1.5 py-0.5 font-mono text-[10px] leading-none uppercase tracking-widest [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)] ${roll.status === "in_progress" ? "border-military/30 bg-military/10 text-military" : "border-amber/30 bg-amber/10 text-amber"}`}
+                                >
+                                  {roll.status === "in_progress" ? "IN PROGRESS" : "ROLLED"}
+                                </span>
+                              </div>
+                              {roll.genres.length > 0 ? (
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {roll.genres.slice(0, 3).map((g) => (
+                                    <span
+                                      key={g}
+                                      className="border border-[#2a2a22] bg-[#1a1a16] px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-wide text-dim [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]"
+                                    >
+                                      {g}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {roll.description ? (
+                                <p className="mt-1 line-clamp-2 font-mono text-[11px] leading-snug text-dim">
+                                  {roll.description}
+                                </p>
+                              ) : null}
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] leading-none text-dim/70">
+                                <ClockIcon className="size-3 shrink-0" aria-hidden />
+                                <span>
+                                  <RollAge rolledAt={roll.rolledAt} />
+                                </span>
+                                {roll.externalSource ? (
+                                  <span className="border border-dim/20 bg-background/40 px-1 py-0.5 text-[9px] uppercase tracking-widest">
+                                    {roll.externalSource}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="font-mono text-xs tracking-wide text-dim">
+                            {t.board.roster.noGame}
+                          </span>
+                        )}
+                      </div>
+                    </motion.li>
+                  );
+                });
+              })()}
+            </ul>
+          </>
+        )}
+      </section>
+    </div>
+  );
+
+  const title = seasonTitle ?? t.board.pageTitle;
+  const renderBar = (controls?: ReactNode) => (
+    <BoardBar title={title} status={seasonStatus} seasonSlug={seasonSlug} views={views} character={character}>
+      {controls}
+    </BoardBar>
+  );
+
   return (
     <MotionConfig reducedMotion="user">
       <BoardTimes>
-      <div className="flex flex-col gap-6">
-        <Lighthouse progress={lighthouse} participant={!!focusPlayerId} />
-        {sites?.length ? <ExpeditionPanel sites={sites} /> : null}
-        {/* Toolbar */}
-        <div id="adventure-map" className="flex scroll-mt-20 flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-1 border border-[#3d3d34] bg-raised p-1 [clip-path:polygon(6px_0,100%_0,100%_calc(100%-6px),calc(100%-6px)_100%,0_100%,0_6px)]">
-            {([
-              ["adventure", MapIcon], ["scenery", PhotoIcon], ["grid", Squares2X2Icon], ["linear", QueueListIcon],
-            ] as const).map(([value, Icon]) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => changeMode(value)}
-                aria-pressed={mode === value}
-                className={`inline-flex min-h-10 items-center gap-1.5 px-2.5 font-display text-xs uppercase tracking-wider transition-colors [clip-path:polygon(4px_0,100%_0,100%_calc(100%-4px),calc(100%-4px)_100%,0_100%,0_4px)] sm:px-3 ${mode === value ? "bg-amber text-black" : "text-dim hover:bg-white/5 hover:text-foreground"}`}
-              >
-                <Icon className="size-4 shrink-0" aria-hidden />
-                {t.board.view[value]}
-              </button>
-            ))}
-          </div>
-          <span className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-dim">
-            <span
-              className="hidden size-1 bg-amber sm:inline-block [clip-path:polygon(1px_0,100%_0,100%_calc(100%-1px),calc(100%-1px)_100%,0_100%,0_1px)]"
-              aria-hidden
-            />
-            {mode === "adventure" ? t.board.view.mapHint : mode === "scenery" ? t.board.view.adventureHint : t.board.view.hint}
-          </span>
-        </div>
+      <div className="board-view flex flex-col gap-6">
+        {mode !== "adventure" && <div id="adventure-map">
+          {renderBar(
+            <button type="button" className="hud-btn inline-flex min-h-10 items-center gap-2" onClick={() => changeMode("adventure")}>
+              <MapIcon className="size-5 text-amber" aria-hidden />{t.board.view.adventure}
+            </button>
+          )}
+          <p className="mt-4 font-mono text-[11px] uppercase tracking-widest text-dim">
+            {mode === "scenery" ? t.board.view.adventureHint : t.board.view.hint}
+          </p>
+        </div>}
 
         {/* Board */}
         {mode === "adventure" ? (
           <RouteField
+            workspace={{
+              title, renderBar, report, progress,
+              preview: !rules?.crossroads && <Link href="/board/expedition" className="hud-btn inline-flex min-h-11 items-center gap-2 text-sm text-amber">
+                <MapIcon className="size-5" aria-hidden />{t.board.forks.preview}<ArrowRightIcon className="size-4" aria-hidden />
+              </Link>,
+            }}
             key={seasonId}
             cells={cells} players={adventurePlayers} loop={loop} theme={theme} route={route} rulesHref={rulesHref}
             objects={objects} focusPlayerId={focusPlayerId} initialPosition={initialPosition}
@@ -821,237 +1090,7 @@ export function BoardView({
         </div>
         )}
 
-        {/* Event status */}
-        <section aria-label={t.board.stats.title}>
-          <motion.div
-            className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7"
-            variants={{ hidden: {}, show: { transition: { staggerChildren: 0.05 } } }}
-            initial="hidden"
-            animate="show"
-          >
-            <UptimeTile seasonStartedAt={seasonStartedAt} />
-            <StatTile
-              label={t.board.stats.participants}
-              value={`${activeCount}/${players.length}`}
-              icon={UserGroupIcon}
-            />
-            <StatTile
-              label={t.board.stats.moves}
-              value={String(stats.totalMoves)}
-              icon={SignalIcon}
-            />
-            <StatTile
-              label={t.board.stats.passed}
-              value={String(stats.passedRolls)}
-              accent
-              icon={CheckCircleIcon}
-            />
-            <StatTile
-              label={t.board.stats.dropped}
-              value={String(stats.droppedRolls)}
-              icon={XCircleIcon}
-            />
-            <StatTile
-              label={t.board.stats.rerolls}
-              value={String(stats.rerolls)}
-              icon={ArrowPathIcon}
-            />
-            <StatTile
-              label={t.board.stats.leader}
-              value={leader ? (leader.displayName ?? leader.username) : t.board.stats.noLeader}
-              accent
-              icon={TrophyIcon}
-            />
-          </motion.div>
-        </section>
-
-        {/* Roster: all participants + current game + status */}
-        <section aria-label={t.board.roster.title} className="hud-card p-3 sm:p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="flex items-center gap-2 font-display text-sm uppercase tracking-widest">
-              <UserGroupIcon className="size-4 text-amber" aria-hidden />
-              {t.board.roster.title}
-              <span className="hidden font-mono text-[10px] tracking-widest text-dim sm:inline">
-                — {t.board.roster.hint}
-              </span>
-            </h2>
-            <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
-              {players.length} {players.length === 1 ? "player" : "players"}
-            </span>
-          </div>
-          {players.length === 0 ? (
-            <p className="border border-dashed border-dim/20 bg-background/40 px-3 py-6 text-center font-mono text-xs tracking-wide text-dim">
-              {t.board.roster.noGame}
-            </p>
-          ) : (
-            <>
-              {/* header row - desktop */}
-              <div className="hidden grid-cols-[1fr_110px_70px_1.6fr] gap-2 border-b border-[#2a2a22] pb-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-dim sm:grid">
-                <span>{t.board.roster.colPlayer}</span>
-                <span>{t.board.roster.colStatus}</span>
-                <span className="text-center">{t.board.roster.colPosition}</span>
-                <span>{t.board.roster.colGame}</span>
-              </div>
-              <ul className="divide-y divide-[#1e1e18]">
-                {(() => {
-                  const rollByUser: Record<string, BoardRoll> = {};
-                  for (const r of rolls) rollByUser[r.username] = r;
-                  return players.map((p) => {
-                    const roll = rollByUser[p.username] ?? null;
-                    const statusLabel =
-                      (t.core.playerStatuses as Record<string, string>)[p.status] ?? p.status;
-                    return (
-                      <motion.li
-                        layout
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.18, ease: "easeOut" }}
-                        key={p.username}
-                        className="grid grid-cols-1 gap-2 py-2.5 sm:grid-cols-[1fr_110px_70px_1.6fr] sm:items-start sm:gap-3 sm:py-3"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <AvatarWithPresence
-                            lastSeenAt={p.lastSeenAt}
-                            size="sm"
-                            locale={locale}
-                            href={`/players/${p.username}`}
-                          >
-                            <Avatar
-                              username={p.username}
-                              displayName={p.displayName}
-                              avatarUrl={p.avatarUrl}
-                            />
-                          </AvatarWithPresence>
-                          <div className="min-w-0">
-                            <Link
-                              href={`/players/${p.username}`}
-                              className="block truncate font-mono text-xs font-semibold tracking-wide text-foreground hover:text-amber hover:underline"
-                            >
-                              {p.displayName ?? p.username}
-                            </Link>
-                            <span className="truncate font-mono text-[10px] tracking-wide text-dim">
-                              @{p.username}
-                            </span>
-                            {isBotUsername(p.username) ? (
-                              <BotBadge label={t.core.common.bot} />
-                            ) : null}
-                            <EffectBadges badges={p.effects} locale={locale} className="mt-1" />
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-start">
-                          <span className="font-mono text-[10px] uppercase tracking-widest text-dim sm:hidden">
-                            {t.board.roster.colStatus}
-                          </span>
-                          <span className="inline-flex border border-dim/30 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-widest text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                            {statusLabel}
-                          </span>
-                          {p.canInspectInventory && <PeerInventoryButton player={p} compact />}
-                        </div>
-                        <div className="flex items-center gap-2 sm:justify-center">
-                          <span className="font-mono text-[10px] uppercase tracking-widest text-dim sm:hidden">
-                            {t.board.roster.colPosition}
-                          </span>
-                          <span className="ammo-counter text-sm text-amber">#{p.position}</span>
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 sm:hidden">
-                            <span className="font-mono text-[10px] uppercase tracking-widest text-dim">
-                              {t.board.roster.colGame}
-                            </span>
-                          </div>
-                          {roll ? (
-                            <div className="flex gap-2.5">
-                              {roll.coverUrl ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={roll.coverUrl}
-                                  alt={roll.gameTitle ?? ""}
-                                  className="h-[76px] w-[56px] shrink-0 border border-[#3d3d34] object-cover [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]"
-                                />
-                              ) : (
-                                <span className="flex h-[76px] w-[56px] shrink-0 items-center justify-center border border-[#3d3d34] bg-raised [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                                  <PuzzlePieceIcon className="size-5 text-dim/40" aria-hidden />
-                                </span>
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className="truncate text-sm font-semibold leading-tight text-foreground"
-                                  title={roll.gameTitle ?? undefined}
-                                >
-                                  {roll.gameTitle ?? t.board.live.unknownGame}
-                                </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-1">
-                                  {roll.platform ? (
-                                    <span className="border border-dim/40 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] leading-none uppercase tracking-widest text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                                      {roll.platform}
-                                    </span>
-                                  ) : null}
-                                  {roll.releasedAt ? (
-                                    <span className="border border-dim/30 bg-background/40 px-1.5 py-0.5 font-mono text-[10px] leading-none text-dim [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                                      {new Date(roll.releasedAt).getFullYear()}
-                                    </span>
-                                  ) : null}
-                                  {roll.playtimeHours ? (
-                                    <span className="font-mono text-[10px] leading-none text-dim">
-                                      ≈{roll.playtimeHours}h
-                                    </span>
-                                  ) : null}
-                                  {roll.metacritic ? (
-                                    <span className="inline-flex items-center gap-1 border border-amber/30 bg-amber/10 px-1.5 py-0.5 font-mono text-[10px] leading-none text-amber [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)]">
-                                      ★ {roll.metacritic}
-                                    </span>
-                                  ) : null}
-                                  <span
-                                    className={`border px-1.5 py-0.5 font-mono text-[10px] leading-none uppercase tracking-widest [clip-path:polygon(3px_0,100%_0,100%_calc(100%-3px),calc(100%-3px)_100%,0_100%,0_3px)] ${roll.status === "in_progress" ? "border-military/30 bg-military/10 text-military" : "border-amber/30 bg-amber/10 text-amber"}`}
-                                  >
-                                    {roll.status === "in_progress" ? "IN PROGRESS" : "ROLLED"}
-                                  </span>
-                                </div>
-                                {roll.genres.length > 0 ? (
-                                  <div className="mt-1 flex flex-wrap gap-1">
-                                    {roll.genres.slice(0, 3).map((g) => (
-                                      <span
-                                        key={g}
-                                        className="border border-[#2a2a22] bg-[#1a1a16] px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-wide text-dim [clip-path:polygon(2px_0,100%_0,100%_calc(100%-2px),calc(100%-2px)_100%,0_100%,0_2px)]"
-                                      >
-                                        {g}
-                                      </span>
-                                    ))}
-                                  </div>
-                                ) : null}
-                                {roll.description ? (
-                                  <p className="mt-1 line-clamp-2 font-mono text-[11px] leading-snug text-dim">
-                                    {roll.description}
-                                  </p>
-                                ) : null}
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] leading-none text-dim/70">
-                                  <ClockIcon className="size-3 shrink-0" aria-hidden />
-                                  <span>
-                                    <RollAge rolledAt={roll.rolledAt} />
-                                  </span>
-                                  {roll.externalSource ? (
-                                    <span className="border border-dim/20 bg-background/40 px-1 py-0.5 text-[9px] uppercase tracking-widest">
-                                      {roll.externalSource}
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </div>
-                            </div>
-                          ) : (
-                            <span className="font-mono text-xs tracking-wide text-dim">
-                              {t.board.roster.noGame}
-                            </span>
-                          )}
-                        </div>
-                      </motion.li>
-                    );
-                  });
-                })()}
-              </ul>
-            </>
-          )}
-        </section>
+        {mode !== "adventure" && <>{progress}{report}</>}
 
         {/* Airborne token clones — portalled to body, see `FlightClone`. */}
         {flights.map((flight) => (

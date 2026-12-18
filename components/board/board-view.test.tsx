@@ -169,6 +169,23 @@ describe("BoardView stats", () => {
 });
 
 describe("BoardView roster", () => {
+  it("opens a lone rival’s inventory directly from the token and restores focus", async () => {
+    inspect.mockReset().mockResolvedValue({ items: [], statuses: [], itemsHidden: false });
+    window.localStorage.clear();
+    renderBoard({
+      players: [player({ seasonPlayerId: "rival", username: "ada", displayName: "Ada", position: 1, canInspectInventory: true })],
+    });
+    const name = format(t.iee.panel.peer.title, { name: "Ada" });
+    const token = screen.getByRole("button", { name });
+    expect(inspect).not.toHaveBeenCalled();
+    token.focus();
+    fireEvent.click(token);
+    await screen.findByRole("dialog", { name });
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("rival");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(token));
+  });
+
   it.each(["token", "cell", "roster"])("opens just the eligible rival’s bag from the %s", async (source) => {
     inspect.mockReset().mockResolvedValue({ items: [], statuses: [], itemsHidden: false });
     window.localStorage.clear();
@@ -178,7 +195,10 @@ describe("BoardView roster", () => {
         player({ seasonPlayerId: "self", username: "bob", displayName: "Bob", position: 1, canInspectInventory: false }),
       ],
     });
-    if (source !== "roster") {
+    if (source === "roster") {
+      fireEvent.click(screen.getByRole("button", { name: t.board.roster.title }));
+      expect(screen.getByRole("dialog", { name: t.board.stats.title })).toBeTruthy();
+    } else {
       fireEvent.click(screen.getByRole("button", { name: source === "token" ? "Players on cell 1" : /^Cell 1 ·/ }));
     }
     const surface = source === "roster"
@@ -254,15 +274,20 @@ describe("BoardView board", () => {
     expect(screen.queryByText(m.lit)).toBeNull();
   });
 
-  it("shows the viewer’s next checkpoint on the public map", () => {
+  it("shows the viewer’s next checkpoint in progress and returns to the selected stop", async () => {
     window.localStorage.clear();
     renderBoard({
       focusPlayerId: "ada", players: [player({ username: "ada", position: 0 })],
       milestones: { positions: [1], reached: [] },
     });
     const m = t.board.milestones;
+    const stop = screen.getByRole("button", { name: /^Cell 1 ·/ });
+    expect(stop.title).toContain(format(m.point, { n: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: t.board.field.progress }));
     expect(screen.getByText(format(m.next, { n: 1, distance: 1 }))).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Cell 1 ·/ }).title).toContain(format(m.point, { n: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: format(m.point, { n: 1 }) }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(stop);
   });
 
   it("keeps the existing grid preference and renders every cell", () => {
@@ -274,13 +299,34 @@ describe("BoardView board", () => {
     expect(screen.getByText(/3 CELLS/)).toBeTruthy();
   });
 
+  it("keeps navigation in the menu and dismisses it without losing the map", () => {
+    window.localStorage.clear();
+    renderBoard();
+    const menu = screen.getByRole("button", { name: t.core.nav.menu });
+    const nav = () => screen.queryByRole("navigation", { name: t.core.nav.menu });
+    expect(nav()).toBeNull();
+    fireEvent.click(menu);
+    expect(screen.getByRole("link", { name: t.core.nav.rules }).getAttribute("href")).toBe("/rules");
+    expect(screen.queryByRole("link", { name: t.core.nav.admin })).toBeNull();
+    screen.getByRole("link", { name: t.core.nav.home }).focus();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement).toBe(menu);
+    expect(nav()).toBeNull();
+    fireEvent.click(menu);
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^Cell 1 ·/ }));
+    expect(nav()).toBeNull();
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("opens the expedition by default or when following a link to a cell", () => {
     window.localStorage.clear();
     renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: t.core.nav.menu }));
     expect(screen.getByRole("button", { name: t.board.view.adventure }).getAttribute("aria-pressed")).toBe("true");
     cleanup();
     window.localStorage.setItem("ggrun.board.viewMode", "linear");
     renderBoard({ initialPosition: 0 });
+    fireEvent.click(screen.getByRole("button", { name: t.core.nav.menu }));
     expect(screen.getByRole("button", { name: t.board.view.adventure }).getAttribute("aria-pressed")).toBe("true");
     expect(window.localStorage.getItem("ggrun.board.viewMode")).toBe("linear");
   });
@@ -301,6 +347,7 @@ describe("BoardView board", () => {
 
   it("switches to linear mode and persists the choice", async () => {
     renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: t.core.nav.menu }));
     const linear = screen.getByRole("button", { name: new RegExp(t.board.view.linear) });
     fireEvent.click(linear);
     expect(linear.getAttribute("aria-pressed")).toBe("true");
@@ -313,6 +360,7 @@ describe("BoardView board", () => {
   it("restores the saved view mode on mount", () => {
     window.localStorage.setItem("ggrun.board.viewMode", "linear");
     renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: t.core.nav.menu }));
     expect(
       screen.getByRole("button", { name: new RegExp(t.board.view.linear) }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -402,6 +450,7 @@ describe("BoardView objects on the cells (wave D, spec §6.18)", () => {
     const { container } = renderBoard({ objects: [mine] });
     expect(container.querySelectorAll('[data-object="2"]')).toHaveLength(1);
     expect(container.querySelector('[data-object="2"]')!.getAttribute("title")).toBe("Mine");
+    fireEvent.click(screen.getByRole("button", { name: t.core.nav.menu }));
     fireEvent.click(screen.getByRole("button", { name: new RegExp(t.board.view.linear) }));
     expect(container.querySelectorAll('[data-object="2"]').length).toBeGreaterThan(0);
   });

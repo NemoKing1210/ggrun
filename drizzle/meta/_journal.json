@@ -232,6 +232,13 @@
       "when": 1797520202109,
       "tag": "0032_game_tips",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797593330098,
+      "tag": "0033_max_difficulty_challenge",
+      "breakpoints": true
     }
   ]
 }

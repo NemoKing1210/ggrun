@@ -13,7 +13,7 @@ import { CELL_THEME } from "./cell-theme";
 import { CellTypeIcon } from "./CellTypeIcon";
 
 export function CellDetailsDialog({
-  cells, position, players, objects = [], settings, onChange, onClose, boardHref, goal, onGoal,
+  cells, position, players, objects = [], settings, onChange, onClose, boardHref, goal, onGoal, onPreviewFrom,
 }: {
   cells: readonly InspectableCell[];
   position: number | null;
@@ -25,6 +25,7 @@ export function CellDetailsDialog({
   boardHref?: string;
   goal?: number | null;
   onGoal?: (position: number | null) => void;
+  onPreviewFrom?: (position: number) => void;
 }) {
   const { t } = useI18n();
   const index = position === null ? -1 : cells.findIndex((cell) => cell.position === position);
@@ -51,6 +52,10 @@ export function CellDetailsDialog({
           </button>
         </div>
         <CellLanding cell={cell} settings={settings} />
+        {onPreviewFrom && <button type="button" className="hud-btn mt-3 mr-2 inline-flex min-h-11 items-center gap-2"
+          onClick={() => { onPreviewFrom(cell.position); onClose(); }}>
+          {format(t.board.forks.planFrom, { n: cell.position })}<ArrowRightIcon className="size-4" aria-hidden />
+        </button>}
         {onGoal && <button type="button" className="hud-btn hud-btn-primary mt-3 inline-flex min-h-11 items-center gap-2"
           onClick={() => { onGoal(goal === position ? null : position); onClose(); }}>
           <FlagIcon className="size-4" aria-hidden />
@@ -60,10 +65,10 @@ export function CellDetailsDialog({
           <h3 className="mb-2 font-display text-sm uppercase tracking-wide">{labels.object}</h3>
           <MapObjectList objects={here} />
         </section>}
-        <section className="mt-4">
+        {!onPreviewFrom && <section className="mt-4">
           <h3 className="mb-2 font-display text-sm uppercase tracking-wide">{labels.occupants}</h3>
           <MapPlayerList players={players.filter((player) => player.position === position)} />
-        </section>
+        </section>}
         {boardHref && <Link href={boardHref} className="mt-4 inline-flex min-h-11 items-center gap-1.5 text-sm text-amber underline">
           {t.board.adventure.openBoard}<ArrowTopRightOnSquareIcon className="size-4" aria-hidden />
         </Link>}

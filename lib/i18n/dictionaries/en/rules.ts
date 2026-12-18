@@ -16,7 +16,7 @@ export const rules = {
     board: "Board",
     pool: "Game pool",
     flow: "Turn flow",
-    iee: "Items, effects & challenges",
+    iee: "Items, effects & tasks",
     cells: "Cell types",
   },
   ieeText: "Bonus and penalty cells spin a wheel. What it can hand out this season is listed below — nothing is hidden.",
@@ -27,12 +27,12 @@ export const rules = {
   ieePvpOn: "Items can be used on other players",
   ieePvpOff: "Items only affect the holder",
   ieeProtection: "New players are safe for {moves} moves",
-  // Phrased as a counter, not "{count} challenges", so a pool of one does not
-  // read "1 challenges". The `format` helper has no plural rules.
-  ieeChallenges: "Challenges in the pool: {count}",
-  ieeFirstRoll: "On your first draw you get one available challenge, if any. Its timer starts as soon as the game or choice of games appears. You can keep playing while the challenge is open.",
-  ieeMilestones: "Checkpoints at {positions} count once when a confirmed move reaches or passes them. Choose one available challenge in HQ, save the choice for later, or skip it. The timer starts on acceptance. Moving back keeps your progress.",
-  ieeChapters: "A new biome opens a chapter. Its preferred category comes first if a matching challenge is available. Otherwise the season’s usual order applies.",
+  // Phrased as a counter, not "{count} tasks", so a pool of one does not
+  // read "1 tasks". The `format` helper has no plural rules.
+  ieeChallenges: "Tasks in the pool · {count}",
+  ieeFirstRoll: "On your first draw you get one available task, if any. Its timer starts as soon as the game or choice of games appears. You can keep playing while the task is open.",
+  ieeMilestones: "Checkpoints at {positions} count once when a confirmed move reaches or passes them. Choose one available task in HQ, save the choice for later, or skip it. The timer starts on acceptance. Moving back keeps your progress.",
+  ieeChapters: "A new biome opens a chapter. Its preferred category comes first if a matching task is available. Otherwise the season’s usual order applies.",
   expeditionSite: "#{position} · {name}",
   expeditionRule: "Each site opens when a player passes a game and crosses or reaches it. The team needs {target} different players with an approved submission per site. Anyone still competing or already at the finish can join from any cell, even after the team succeeds. A timer starts only on acceptance. Events do not block movement.",
   ieeChapter: "#{position} · {name} · {category}",
@@ -81,6 +81,9 @@ export const rules = {
   bypassesRule: "Before rolling for a pass, you can take a path of the same length. You avoid the marked penalty but give up the marked bonus for this move. Neither cell spins a wheel. Board objects still work.",
   bypassesWhen: "Sectors end at cells 6, 12, 18 and so on, or at the finish. A bypass appears when a standard bonus and penalty are ahead, strictly inside your sector, with only plain cells between them. Both must be reachable with your base pass dice and any applicable points.",
   bypassesStop: "Choose either the bypass or a stop for this move.",
+  difficultyStake: "Opt in at HQ before reporting a game that offers difficulty settings. Choose the highest available difficulty at the start and keep it through the ending. A pass adds {steps} steps forward and a drop adds {steps} steps back. Only a judge can authorize a technical replacement.",
+  metaWheel: "Event wheel",
+  metaWheelRule: "After a pass, spin once per biome where your latest successful move ended. Tasks never repeat. Send your answer to a judge in HQ for 2 points on approval. Finish the current task and wait for review before spinning again.",
   boardDetails: "{size} cells · {distribution} · {special} specials ({bonus} bonus, {penalty} penalty, {teleport} teleports, {event} events) + {normal} normals",
   poolDetails: "Source {source} via {provider} · ordering {ordering} · {candidates} candidates · cache {cache}h",
   filtersLabel: "Active filters",

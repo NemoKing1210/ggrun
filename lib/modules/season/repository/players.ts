@@ -222,6 +222,7 @@ export type ActiveRollRow = {
  platform: string | null;
  rolledAt: Date;
  status: GameRoll["status"];
+ maxDifficulty?: boolean;
  coverUrl: string | null;
  genres: string[] | null;
  metacritic: number | null;
@@ -242,6 +243,7 @@ export const getActiveRolls = cache(async (seasonId: string): Promise<ActiveRoll
  platform: gamesCatalog.platform,
  rolledAt: gameRolls.rolledAt,
  status: gameRolls.status,
+ maxDifficulty: sql<boolean>`${gameRolls.maxDifficultyAcceptedAt} is not null`,
  coverUrl: gamesCatalog.coverUrl,
  genres: gamesCatalog.genres,
  metacritic: gamesCatalog.metacritic,

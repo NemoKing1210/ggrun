@@ -91,7 +91,9 @@ export function travelFrames(journey: BoardJourney, boardSize: number, loop: boo
     for (const step of distances) {
       const raw = segment.from + Math.sign(segment.steps) * step;
       const position = step === distance ? segment.to : loop ? ((raw % boardSize) + boardSize) % boardSize : raw;
-      frames.push({ position, jump: step - previous > 1 || Math.abs(position - frames[frames.length - 1].position) > 1 });
+      // On an open route, a single walked edge can bridge the other lane's cell numbers.
+      const wrap = loop && Math.abs(position - frames[frames.length - 1].position) > 1;
+      frames.push({ position, jump: step - previous > 1 || wrap });
       previous = step;
     }
   }

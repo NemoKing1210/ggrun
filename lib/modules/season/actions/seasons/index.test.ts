@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveMovement } from "@/lib/engine/board/movement";
+import { courseForks } from "@/lib/engine/board/forks";
+import { routeSections } from "@/lib/engine/board/route";
 import { SeasonConfigSchema } from "@/lib/engine/config";
 import { cellTypeCounts, generateBoardCells } from "@/lib/modules/catalog/pool/board-generator";
 import { AdminError } from "@/lib/modules/season/service/errors";
@@ -85,6 +87,34 @@ afterEach(() => {
 });
 
 describe("createSeasonAction", () => {
+  it("builds eight forks in four equal regions and spends bonus points in either direction", async () => {
+    await createSeasonAction(EMPTY, formData({ title: "Journey", longRun: "1", shortRunBypasses: "1" }));
+    const config = SeasonConfigSchema.parse(service.createSeason.mock.calls[0][0].config);
+    expect(config.board).toMatchObject({ visualTheme: "expedition", loop: false, size: 120, crossroads: true });
+    expect(config.board.bypasses).toBeFalsy();
+    expect(courseForks(config.board).map(({ start }) => start)).toEqual([2, 17, 32, 47, 62, 77, 92, 107]);
+    const regions = [0, 0, 0, 0];
+    for (const { slot, start, end } of routeSections(config.board.size, config.board.route)) regions[slot] += end - start;
+    expect(regions).toEqual([30, 30, 30, 30]);
+    const cells = generateBoardCells(config, () => 0.5);
+    expect(cellTypeCounts(cells.map((cell) => cell.cellType))).toEqual({
+      start: 1, bonus: 24, penalty: 16, normal: 78, finish: 1,
+    });
+    const turn = { config, currentPosition: 10, balancePoints: 2, streakPass: 0, streakDrop: 2, rng: () => 0.5 };
+    expect(resolveMovement({ ...turn, outcome: "passed" })).toMatchObject({ diceResults: [4], newPosition: 16 });
+    expect(resolveMovement({ ...turn, outcome: "dropped" })).toMatchObject({ diceResults: [4], newPosition: 4 });
+  });
+
+  it("honours visual edits on a long run while ignoring injected sprint options", async () => {
+    const route = { template: "highlands", stopsPerSector: 3, biomes: [{ slot: 1, weight: 1 }] };
+    await createSeasonAction(EMPTY, formData({
+      title: "Journey", longRun: "1", shortRun: "1", shortRunBypasses: "1", board_visualTheme: "fantasy", board_route: JSON.stringify(route),
+    }));
+    const config = SeasonConfigSchema.parse(service.createSeason.mock.calls[0][0].config);
+    expect(config.board).toMatchObject({ visualTheme: "fantasy", route, size: 120, crossroads: true });
+    expect(config.board.bypasses).toBeFalsy();
+  });
+
   it("creates a short linear route with symmetric movement even on consecutive drops", async () => {
     const route = { template: "highlands", stopsPerSector: 3, biomes: [{ slot: 1, weight: 1 }] };
     await createSeasonAction(EMPTY, formData({
@@ -114,9 +144,9 @@ describe("createSeasonAction", () => {
     expect(service.createSeason.mock.calls[1][0].config).toBeUndefined();
   });
 
-  it("ignores an injected short run on a clone and keeps its explicit visual edits", async () => {
+  it("ignores injected run presets on a clone and keeps its explicit visual edits", async () => {
     const cloneFrom = "22222222-2222-2222-2222-222222222222";
-    await createSeasonAction(EMPTY, formData({ title: "Copy", cloneFrom, shortRun: "1", shortRunBypasses: "1", board_visualTheme: "fantasy" }));
+    await createSeasonAction(EMPTY, formData({ title: "Copy", cloneFrom, longRun: "1", shortRun: "1", shortRunBypasses: "1", board_visualTheme: "fantasy" }));
     expect(service.createSeason).toHaveBeenCalledWith(expect.objectContaining({
       cloneBoardFromSeasonId: cloneFrom, config: { board: { visualTheme: "fantasy" } },
     }));

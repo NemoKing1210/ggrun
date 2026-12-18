@@ -103,6 +103,10 @@ export async function resolveAction(
   const comment = optionalString(formData, "comment");
   const ratingRaw = optionalString(formData, "rating");
   const rating = ratingRaw !== undefined && ratingRaw !== "" ? Number(ratingRaw) : undefined;
+  const confirmation = formData.getAll("difficultyConfirmed");
+  if (confirmation.length && (confirmation.length !== 1 || confirmation[0] !== "1" || outcome !== "passed")) {
+    return { error: errorText(t.core.errors, "gameChallengeConfirm") };
+  }
   const technical = formData.getAll("technical");
   if (technical.length && (technical.length !== 1 || technical[0] !== "1" || outcome !== "rerolled")) {
     return { error: errorText(t.core.errors, "formUnknown") };
@@ -127,6 +131,7 @@ export async function resolveAction(
       comment,
       rating,
       ...(technical.length ? { technical: true } : {}),
+      ...(confirmation.length ? { difficultyConfirmed: true } : {}),
       ...(stop.length ? { stopAt: Number(stop[0]) } : {}),
       ...(typeof bypass[0] === "string" ? { bypass: bypass[0] } : {}),
     });

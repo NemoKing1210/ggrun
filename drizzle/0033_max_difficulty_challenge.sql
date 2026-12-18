@@ -1,0 +1,1 @@
+ALTER TABLE "game_rolls" ADD COLUMN "max_difficulty_accepted_at" timestamp with time zone;

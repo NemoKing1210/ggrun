@@ -39,8 +39,8 @@ games a person can finish. Recalculate for the group's actual time budget.
 - [x] **M16/M04** — [short run preset](../lib/modules/season/short-run.ts)
   for new layouts only. Cells 0–23, four bonuses, two penalties, no portals
   or event cells. Pass +1d6, drop −1d6. Positive balance and repeated drops
-  do not increase distance. Keep the selected route and theme. Ordinary
-  creation, clones and existing boards retain their own rules.
+  do not increase distance. Keep the selected route and theme. Classic
+  courses, clones and existing boards retain their own rules.
 - [x] **M16/M12** — [saved board checks](../lib/modules/season/service/readiness.ts)
   for missing or unreachable challenges, retired templates, a single template
   consumed by the opener and linear jumps longer than a maximum base pass.
@@ -118,6 +118,12 @@ Use the [checkpoint setup](./RUNBOOK.md#checkpoint-pilot) on a linear route.
   destination after the marked cell's effect. A runner explicitly opts in
   on the pass form. The server carries the plan through review and reactions.
   Charge only a confirmed walk shortened by choice, once per approval.
+- [x] **M04/M10/M16** — [Grand expedition](./RUNBOOK.md#grand-expedition)
+  opens fresh runs with 120 cells across four illustrated biomes. Compare
+  [eight forks](../lib/engine/board/forks.ts) on the map, then choose a
+  rewarding main road or a shorter, riskier road in HQ. Count the steps
+  on the chosen road. Let visitors try both routes independently at
+  `/board/expedition`.
 - [x] **M04/M10** — [generate reachable bypasses](../lib/modules/catalog/pool/board-generator.ts)
   on request. Spread pairs across eligible sectors and preserve cell counts.
   The short preset offers two choices, one at the start and one at cell 12.

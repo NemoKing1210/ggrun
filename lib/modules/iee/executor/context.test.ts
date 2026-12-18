@@ -85,6 +85,13 @@ describe("loadBoardInfo", () => {
     expect(boards.getBoardCells).toHaveBeenCalledWith("b");
   });
 
+  it("makes the season's junctions available to out-of-turn items", async () => {
+    seasonRows.rows = [{ config: { board: { size: 40, loop: false, crossroads: true } } }];
+    boards.getMainBoard.mockResolvedValue({ id: "b" });
+    boards.getBoardCells.mockResolvedValue([cell(0, "start"), cell(39, "finish")]);
+    expect(await loadBoardInfo("s")).toEqual({ size: 40, loop: false, crossroads: true, finishAt: 39 });
+  });
+
   it("falls back to the settings without a board, and to the defaults without settings", async () => {
     seasonRows.rows = [{ config: { board: { size: 30, loop: false } } }];
     boards.getMainBoard.mockResolvedValue(null);

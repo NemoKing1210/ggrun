@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, notExists, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
-import { gameRolls, gamesCatalog, rerollRequests, type CatalogGame, type GameRoll } from "@/db/schema";
+import { completionRequests, gameRolls, gamesCatalog, rerollRequests, type CatalogGame, type GameRoll } from "@/db/schema";
 
 /** A new open roll — inside the caller's transaction when it passes one. */
 export async function createRoll(seasonPlayerId: string, gameId: string | null, tx: Pick<typeof db, "insert"> = db): Promise<GameRoll> {
@@ -12,13 +12,15 @@ export async function createRoll(seasonPlayerId: string, gameId: string | null, 
 type RollWriter = Pick<typeof db, "update">;
 
 /** Serialize requests, reaction windows and approvals on the open roll. */
-export async function lockOpenRoll(tx: Pick<typeof db, "select">, seasonPlayerId: string, rollId: string): Promise<boolean> {
+export async function lockOpenRoll(tx: Pick<typeof db, "select">, seasonPlayerId: string, rollId: string, maxDifficulty?: boolean): Promise<boolean> {
   const [open] = await tx.select({ id: gameRolls.id }).from(gameRolls)
     .where(and(
       eq(gameRolls.id, rollId),
       eq(gameRolls.seasonPlayerId, seasonPlayerId),
       inArray(gameRolls.status, ["rolled", "in_progress"]),
       isNull(gameRolls.resolvedAt),
+      maxDifficulty === undefined ? undefined : maxDifficulty
+        ? isNotNull(gameRolls.maxDifficultyAcceptedAt) : isNull(gameRolls.maxDifficultyAcceptedAt),
     ))
     .for("update");
   return !!open;
@@ -30,11 +32,12 @@ export async function lockOpenRoll(tx: Pick<typeof db, "select">, seasonPlayerId
  * given (wave C, `postponeGame`, IEE spec §6.16). False when it was no longer
  * in flight: the guard is the UPDATE.
  */
-export async function endRollInFlight(tx: RollWriter, rollId: string, postponedUntilSeq: number | null): Promise<boolean> {
+export async function endRollInFlight(tx: RollWriter, rollId: string, postponedUntilSeq: number | null, technical = false): Promise<boolean> {
   const ended = await tx
     .update(gameRolls)
     .set({ status: "rerolled", resolvedAt: new Date(), postponedUntilSeq })
-    .where(and(eq(gameRolls.id, rollId), or(eq(gameRolls.status, "rolled"), eq(gameRolls.status, "in_progress")), isNull(gameRolls.resolvedAt)))
+    .where(and(eq(gameRolls.id, rollId), inArray(gameRolls.status, ["rolled", "in_progress"]),
+      isNull(gameRolls.resolvedAt), technical ? undefined : isNull(gameRolls.maxDifficultyAcceptedAt)))
     .returning({ id: gameRolls.id });
   return ended.length > 0;
 }
@@ -77,16 +80,20 @@ export async function dropSetAsides(tx: RollWriter, rollIds: readonly string[]):
 
 export async function getOpenRoll(
   seasonPlayerId: string,
-): Promise<(GameRoll & { game: CatalogGame | null }) | null> {
+): Promise<(GameRoll & { game: CatalogGame | null; hasReported: boolean }) | null> {
   const rows = await db
-    .select({ roll: gameRolls, game: gamesCatalog })
+    .select({
+      roll: gameRolls,
+      game: gamesCatalog,
+      hasReported: sql<boolean>`exists(select 1 from ${completionRequests} where ${completionRequests.gameRollId} = ${gameRolls.id})`,
+    })
     .from(gameRolls)
     .leftJoin(gamesCatalog, eq(gamesCatalog.id, gameRolls.gameId))
     .where(and(eq(gameRolls.seasonPlayerId, seasonPlayerId), or(eq(gameRolls.status, "rolled"), eq(gameRolls.status, "in_progress")), isNull(gameRolls.resolvedAt)))
     .orderBy(sql`${gameRolls.rolledAt} desc`)
     .limit(1);
   const row = rows[0];
-  return row ? { ...row.roll, game: row.game } : null;
+  return row ? { ...row.roll, game: row.game, hasReported: row.hasReported } : null;
 }
 
 export async function updateRollStatus(rollId: string, status: GameRoll["status"]): Promise<void> {

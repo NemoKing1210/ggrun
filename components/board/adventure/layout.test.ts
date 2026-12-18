@@ -44,6 +44,18 @@ describe("adventure board geometry", () => {
     expect(lap.map((f) => f.position)).toEqual([2, 3, 0, 1, 2]);
   });
 
+  it("animates every fork edge in both directions without entering the other lane", () => {
+    const frames = travelFrames(journey([
+      { kind: "walk", from: 1, to: 2, steps: 1 },
+      { kind: "walk", from: 2, to: 7, steps: 1 },
+      { kind: "walk", from: 7, to: 9, steps: 2 },
+    ]), 40, false);
+    expect(frames.map((f) => f.position)).toEqual([1, 2, 7, 8, 9]);
+    expect(frames.slice(1).every((f) => !f.jump)).toBe(true);
+    const reverse = travelFrames(journey([{ kind: "walk", from: 9, to: 6, steps: -1 }]), 40, false);
+    expect(reverse).toEqual([{ position: 9, jump: true }, { position: 6, jump: false }]);
+  });
+
   it("bounds long playback and never walks across a direct relocation", () => {
     const frames = travelFrames(journey([{ kind: "walk", from: 0, to: 1, steps: 1_000_001 }]), 200, true);
     expect(frames).toHaveLength(6);

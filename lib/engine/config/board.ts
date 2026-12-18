@@ -17,6 +17,7 @@ export const BoardConfigSchema = z.object({
   size: int(1).max(200).default(DEFAULT_SEASON_CONFIG.board.size),
   loop: z.boolean().default(DEFAULT_SEASON_CONFIG.board.loop),
   bypasses: z.boolean().optional(),
+  crossroads: z.boolean().optional(),
   bonusCount: int(0).max(100).default(DEFAULT_SEASON_CONFIG.board.bonusCount),
   penaltyCount: int(0).max(100).default(DEFAULT_SEASON_CONFIG.board.penaltyCount),
   teleportCount: int(0).max(100).default(DEFAULT_SEASON_CONFIG.board.teleportCount),

@@ -64,7 +64,7 @@ export const notifications = {
   actions: {
     openDashboard: "Dashboard",
     openModeration: "Review requests",
-    openChallenges: "Open challenges",
+    openChallenges: "Open tasks",
     viewSeason: "Season",
     browseSeasons: "Seasons",
     openInbox: "Open inbox",

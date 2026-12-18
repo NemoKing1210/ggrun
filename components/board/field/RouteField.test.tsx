@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { routeFromTemplate } from "@/lib/engine/board/route";
 import { NO_ART } from "@/lib/engine/types";
 import { I18nProvider } from "@/lib/i18n/client";
 import { getDictionary } from "@/lib/i18n/dictionaries";
@@ -35,14 +36,73 @@ function Field({ seasonId = "summer", focusPlayerId = "me", ...props }: Props) {
   );
 }
 
-const field = () => screen.getByRole("region", { name: format(f.mapTitle, { n: 40 }) });
+const field = (n = cells.length) => screen.getByRole("region", { name: format(f.mapTitle, { n }) });
 const cell = (n: number) => screen.getByLabelText(new RegExp(`^Cell ${n} ·`));
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const goal = (n: number) => format(f.goal, { n });
 
+function camera(width: number, height: number, viewport = field()) {
+  Object.defineProperties(viewport, { clientWidth: { value: width }, clientHeight: { value: height } });
+  const offset = (n: number) => {
+    const { left, top } = cell(n).parentElement!.style;
+    return { x: parseFloat(left) - width / 2, y: parseFloat(top) - height / 2 };
+  };
+  return {
+    panTo(n: number) {
+      const { x, y } = offset(n);
+      viewport.scrollLeft = x;
+      viewport.scrollTop = y;
+    },
+    isCentered(n: number) {
+      const { x, y } = offset(n);
+      return Math.hypot(viewport.scrollLeft - x, viewport.scrollTop - y) < 2;
+    },
+  };
+}
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   window.localStorage.clear();
+});
+
+it("uses the available space for the public map and returns to a full overview after inspecting a biome", () => {
+  let resize: () => void = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(update: () => void) { resize = update; }
+    observe() {}
+    disconnect() {}
+  });
+  const course = Array.from({ length: 120 }, (_, position) => ({ position, cellType: "normal" as const }));
+  render(<Field cells={course} workspace={{ title: "Grand expedition" }} route={routeFromTemplate("trail")}
+    rules={{ sides: 6, passDiceCount: 1, bonusAddsToRollOnPass: false, crossroads: true }} />);
+  const viewport = field(course.length);
+  const canvas = viewport.firstElementChild as HTMLElement;
+  const available = (width: number, height: number) => {
+    Object.defineProperties(viewport, {
+      clientWidth: { configurable: true, value: width }, clientHeight: { configurable: true, value: height },
+    });
+    act(resize);
+    expect([canvas.style.width, canvas.style.height]).toEqual([`${width}px`, `${height}px`]);
+  };
+  available(1366, 566);
+  expect(screen.queryByText(t.board.forks.move)).toBeNull();
+  click(format(t.board.forks.switchView, { name: a.landscapes.waterfront, range: "90–119" }));
+  expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([0, 566]);
+  expect(screen.getByText(t.board.forks.move)).toBeTruthy();
+  click(f.overview);
+  expect([canvas.style.width, canvas.style.height]).toEqual(["1366px", "566px"]);
+  fireEvent.wheel(viewport, { clientX: 1000, clientY: 94, deltaY: -120, ctrlKey: true });
+  expect(canvas.style.width).toBe("1366px");
+  fireEvent.wheel(viewport, { clientX: 1000, clientY: 94, deltaY: -120 });
+  expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([1366, 0]);
+  click(f.large);
+  click(f.fit);
+  expect([canvas.style.width, canvas.style.height]).toEqual(["1366px", "566px"]);
+  available(390, 596);
+  click(format(t.board.forks.switchView, { name: a.landscapes.waterfront, range: "90–119" }));
+  expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([390, 0]);
+  expect(document.activeElement).toBe(cell(90));
 });
 
 describe("season field", () => {
@@ -241,6 +301,33 @@ describe("season field", () => {
     expect(select).toHaveBeenCalledExactlyOnceWith(39);
   });
 
+  it.each(["trail", "waterways"] as const)("keeps the panned stop in view when zooming the %s map", (template) => {
+    const route = routeFromTemplate(template);
+    const ui = render(<Field route={route} />);
+    const view = camera(320, 180);
+    view.panTo(25);
+    click(f.large);
+    expect(view.isCentered(25)).toBe(true);
+    click(f.overview);
+    expect(view.isCentered(25)).toBe(true);
+    ui.rerender(<Field route={route} players={[{ ...players[0], position: 11 }]} />);
+    expect(view.isCentered(11)).toBe(true);
+  });
+
+  it("zooms a fully visible atlas into the last jump instead of the initial linked cell", () => {
+    const route = routeFromTemplate("trail");
+    const course = Array.from({ length: 120 }, (_, position) => ({ position, cellType: "normal" as const }));
+    render(<Field cells={course} route={route} goal={11} initialPosition={64}
+      rules={{ sides: 6, passDiceCount: 1, bonusAddsToRollOnPass: false, crossroads: true }} />);
+    click(f.overview);
+    const viewport = field(course.length);
+    const { width, height } = (viewport.firstElementChild as HTMLElement).style;
+    const view = camera(parseFloat(width), parseFloat(height), viewport);
+    click(goal(11));
+    click(f.large);
+    expect(view.isCentered(11)).toBe(true);
+  });
+
   it("persists a private target, traces the route and distinguishes the shortcut from walking", () => {
     const select = vi.fn();
     const first = render(<Field onSelectCell={select} />);
@@ -309,15 +396,16 @@ describe("season field", () => {
 
   it("reveals portal connections on focus or request, independently of cell details", () => {
     render(<Field />);
-    const connections = () => field().querySelectorAll("path").length;
-    const initial = connections();
+    const connections = () => field().querySelectorAll('[data-portal="3"]').length;
+    expect(connections()).toBe(0);
     expect(cell(3).title).toContain(format(t.board.cell.teleportTarget, { n: 16 }));
     fireEvent.focus(cell(16));
-    expect(connections()).toBe(initial + 1);
+    expect(connections()).toBe(1);
     fireEvent.blur(cell(16));
-    expect(connections()).toBe(initial);
+    expect(connections()).toBe(0);
     click(f.portals);
-    expect(connections()).toBe(initial + 1);
+    expect(connections()).toBe(1);
+    expect(within(cell(3)).getByText("16")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

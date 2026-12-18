@@ -1,12 +1,12 @@
+import { BoardBar } from "@/components/board/BoardBar";
 import { CELL_THEME } from "@/components/board/cell-theme";
 import { BoardView, CellTypeIcon } from "@/components/board/board-view";
-import { getBoardScreen } from "@/components/board/get-board-screen";
+import { getBoardScreen, getBoardViewer } from "@/components/board/get-board-screen";
 import { BoardLiveRefresh } from "@/components/board/board-live-refresh";
-import { EmptyState, PageHeader } from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/PageContainer";
 import { StatusBadge } from "@/components/ui/status";
 import { SeasonMissing } from "@/components/ui/season-missing";
-import { format } from "@/lib/i18n/format";
 import { getT } from "@/lib/i18n/server";
 import { getActiveSeason } from "@/lib/modules/season/repository/seasons";
 
@@ -18,39 +18,33 @@ export async function generateMetadata() {
 export default async function BoardPage({ searchParams }: { searchParams: Promise<{ cell?: string | string[] }> }) {
   const { t } = await getT();
   const season = await getActiveSeason();
-  if (!season) return <SeasonMissing />;
-
-  const kicker = format(t.core.common.seasonKicker, { season: season.title });
+  if (!season) return <>
+    <BoardBar title={t.board.pageTitle} character={{ viewer: await getBoardViewer() }} />
+    <PageContainer><SeasonMissing /></PageContainer>
+  </>;
 
   const screen = await getBoardScreen(season, (await searchParams).cell);
   if (screen.state !== "ready") {
     return (
       <>
-        <PageHeader kicker={kicker} title={t.board.pageTitle} />
-        <EmptyState>{screen.state === "no-board" ? t.board.emptyNoBoard : t.board.emptyNoCells}</EmptyState>
+        <BoardBar title={season.title} character={{ viewer: await getBoardViewer() }} />
+        <PageContainer>
+          <EmptyState>{screen.state === "no-board" ? t.board.emptyNoBoard : t.board.emptyNoCells}</EmptyState>
+        </PageContainer>
       </>
     );
   }
 
   return (
-    <PageContainer>
-      <PageHeader
-        kicker={kicker}
-        title={t.board.pageTitle}
-        right={
-          <StatusBadge
-            kind="season"
-            status={season.status}
-            label={t.core.seasonStatuses[season.status]}
-          />
-        }
+    <PageContainer className="board-page">
+      <BoardLiveRefresh seasonId={season.id} />
+      <BoardView key={`${screen.boardId}:${screen.props.initialPosition ?? ""}`} {...screen.props}
+        seasonTitle={season.title}
+        seasonStatus={<StatusBadge kind="season" status={season.status} label={t.core.seasonStatuses[season.status]} />}
       />
 
-      <BoardLiveRefresh seasonId={season.id} />
-      <BoardView key={`${screen.boardId}:${screen.props.initialPosition ?? ""}`} {...screen.props} />
-
       {/* Legend */}
-      <section aria-label="Cell legend" className="mt-6">
+      <section aria-label={t.board.forks.legend} className="board-context mt-6">
         <div className="hazard-tape mb-3 opacity-60" aria-hidden />
         <p className="mb-3 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
           {"// LEGEND · CELL TYPES"}

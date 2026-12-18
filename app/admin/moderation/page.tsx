@@ -441,6 +441,7 @@ export default async function AdminRerollsPage({
                   </>
                 }
               >
+                {req.maxDifficulty && <p className="mt-2 border-l-2 border-amber pl-2 text-sm text-amber">{t.core.common.maxDifficulty}</p>}
                 <RollConditions
                   conditions={(completionConditions.get(req.gameRollId) ?? []).map((c) => ({ id: c.id, text: c.text, from: c.from }))}
                   compact

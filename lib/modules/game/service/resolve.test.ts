@@ -147,6 +147,7 @@ function gameRoll(overrides: Partial<GameRoll> = {}): GameRoll {
     status: "in_progress",
     hoursSpent: null,
     difficultyLevel: null,
+    maxDifficultyAcceptedAt: null,
     notes: null,
     rating: null,
     postponedUntilSeq: null,
@@ -233,6 +234,44 @@ beforeEach(() => {
   notifications.notifyUser.mockResolvedValue(null);
   notifications.notifyStaff.mockResolvedValue(undefined);
   turn.applyResolvedTurn.mockResolvedValue(TURN_RESULT);
+});
+
+describe("max difficulty commitment", () => {
+  const challenge = () => gameRoll({ maxDifficultyAcceptedAt: new Date(500) });
+
+  it("requires explicit confirmation on a committed pass before either settlement path", async () => {
+    queueRollAndPlayer(challenge(), seasonPlayer());
+    await expect(resolveGameRoll({ rollId: "roll-1", outcome: "passed" }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameChallengeConfirm" });
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+  });
+
+  it("carries a confirmed pass through the normal turn resolver", async () => {
+    queueRollAndPlayer(challenge(), seasonPlayer());
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", difficultyConfirmed: true }, { actor: ACTOR });
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({ roll: challenge(), outcome: "passed" }));
+  });
+
+  it("does not turn a client checkbox into a commitment", async () => {
+    queueRollAndPlayer(gameRoll(), seasonPlayer());
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", difficultyConfirmed: true }, { actor: ACTOR });
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({ roll: gameRoll() }));
+  });
+
+  it("prevents a reroll but honors a technical replacement approved by a judge", async () => {
+    seasons.getSeasonById.mockResolvedValue(season({ rerolls: {
+      allowed: true, limitPerGame: 1, requireApproval: false, technicalReplacements: true,
+    } }));
+    const report = () => resolveGameRoll({ rollId: "roll-1", outcome: "rerolled", reason: "broken game" }, { actor: ACTOR });
+    queueRollAndPlayer(challenge(), seasonPlayer());
+    await expect(report()).rejects.toMatchObject({ code: "gameChallengeLocked" });
+    expect(catalogRepo.endRollInFlight).not.toHaveBeenCalled();
+    queueRollAndPlayer(challenge(), seasonPlayer());
+    catalogRepo.getApprovedRerollForRoll.mockResolvedValue(rerollRequest({ technical: true }));
+    await report();
+    expect(catalogRepo.endRollInFlight).toHaveBeenCalledWith(dbFake.db, "roll-1", null, true);
+  });
 });
 
 describe("resolveGameRoll — guards", () => {
@@ -619,6 +658,73 @@ describe("resolveGameRoll — route choice", () => {
       .rejects.toMatchObject({ code: "gameBypassInvalid" });
     expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
     expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveGameRoll — forks", () => {
+  function prepare(completionRequireApproval: boolean, position = 2) {
+    queueRollAndPlayer(gameRoll(), seasonPlayer({ position, balancePoints: 0 }));
+    seasons.getSeasonById.mockResolvedValue(season({
+      board: { ...DEFAULT_SEASON_CONFIG.board, crossroads: true },
+      iee: { ...DEFAULT_SEASON_CONFIG.iee, enabled: true, tacticalStops: true },
+      moderation: { completionRequireApproval },
+    }));
+  }
+
+  it("uses the current route for the immediate turn without looking up legacy sign pairs", async () => {
+    prepare(false, 0);
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", bypass: "fork:2" }, { actor: ACTOR });
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({ bypass: "fork:2" }));
+    expect(seasons.getBoardCells).not.toHaveBeenCalled();
+  });
+
+  it("stores the next reachable road on a pending report without revealing it", async () => {
+    prepare(true, 12);
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", bypass: "fork:17" }, { actor: ACTOR });
+    expect(catalogRepo.createCompletionRequest).toHaveBeenCalledWith(
+      dbFake.db, "sp-1", "roll-1", "passed", null, null, undefined, "fork:17",
+    );
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(JSON.stringify(dbFake.inserts.map(({ values }) => values))).not.toContain("fork:17");
+  });
+
+  it.each([
+    { bypass: "fork:17", outcome: "passed" },
+    { bypass: "fork:02", outcome: "passed" },
+    { bypass: "4:5", outcome: "passed" },
+    { bypass: "fork:2", outcome: "passed", stopAt: 4 },
+    { bypass: "fork:2", outcome: "dropped" },
+  ] as const)("refuses an unavailable or conflicting road %j", async (plan) => {
+    prepare(true);
+    await expect(resolveGameRoll({ rollId: "roll-1", ...plan }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameBypassInvalid" });
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it("refuses a stale choice when the player has entered the main lane", async () => {
+    prepare(false, 3);
+    await expect(resolveGameRoll({ rollId: "roll-1", outcome: "passed", bypass: "fork:2" }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameBypassInvalid" });
+    expect(turn.applyResolvedTurn).not.toHaveBeenCalled();
+  });
+
+  it("refuses a tactical stop on an unchosen road", async () => {
+    prepare(true);
+    await expect(resolveGameRoll({ rollId: "roll-1", outcome: "passed", stopAt: 7 }, { actor: ACTOR }))
+      .rejects.toMatchObject({ code: "gameStopInvalid" });
+    expect(catalogRepo.createCompletionRequest).not.toHaveBeenCalled();
+    expect(dbFake.inserts).toEqual([]);
+  });
+
+  it("permits stopping on the remaining cell of a short road already taken", async () => {
+    prepare(false, 7);
+    dbFake.selectResults.push([{ playerEventId: "grant-1" }]);
+    await resolveGameRoll({ rollId: "roll-1", outcome: "passed", stopAt: 8 }, { actor: ACTOR });
+    expect(turn.applyResolvedTurn).toHaveBeenCalledWith(expect.objectContaining({
+      stop: { playerEventId: "grant-1", target: 8 },
+    }));
   });
 });
 

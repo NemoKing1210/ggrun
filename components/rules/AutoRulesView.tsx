@@ -1,4 +1,5 @@
 import type { SeasonConfig } from "@/lib/engine/types";
+import { DIFFICULTY_STEPS, difficultyChallengeEnabled } from "@/lib/engine/board/difficulty-challenge";
 import { milestonePositions, routeChapters } from "@/lib/engine/board/milestones";
 import { expeditionLocations } from "@/lib/engine/board/expedition";
 import { landscapes } from "@/components/board/adventure/layout";
@@ -212,7 +213,15 @@ export function AutoRulesView({ season, config, t, locale, entries, pool, boardC
           {!config.board.loop && <div className="bg-amber" style={{ flex: 1 }} />}
         </div>
         <p className="mt-2 font-mono text-[11px] text-dim">Distribution: {config.board.distribution} • {config.board.loop ? rt.loopHintActive : rt.loopHintLinear}</p>
-        {config.board.bypasses && !config.board.loop && (
+        {config.board.crossroads && !config.board.loop && (
+          <div className="space-y-1 border-l-2 border-amber pl-3 text-base">
+            <h4 className="font-display text-sm uppercase tracking-wide text-amber">{t.board.forks.route}</h4>
+            <p>{t.board.forks.details}</p>
+            <p>{t.board.forks.rules}</p>
+            {tacticalStopsEnabled(config) && <p>{t.board.forks.exclusive}</p>}
+          </div>
+        )}
+        {config.board.bypasses && !config.board.crossroads && !config.board.loop && (
           <div className="mt-4 space-y-1.5 border-l-2 border-amber/60 pl-3 text-base leading-snug text-zinc-300">
             <h4 className="font-display text-sm uppercase tracking-wide text-amber">{rt.bypasses}</h4>
             <p>{rt.bypassesRule}</p>
@@ -293,6 +302,14 @@ export function AutoRulesView({ season, config, t, locale, entries, pool, boardC
             </li>
           ))}
         </ol>
+        {difficultyChallengeEnabled(config) && (
+          <section className="mt-4 grid gap-2 border-l-2 border-amber pl-3 text-base text-zinc-200">
+            <h3 className="font-display uppercase tracking-wide text-amber">{t.core.common.maxDifficulty}</h3>
+            <p>{format(rt.difficultyStake, { steps: DIFFICULTY_STEPS })}</p>
+            <h3 className="mt-1 font-display uppercase tracking-wide text-amber">{rt.metaWheel}</h3>
+            <p>{rt.metaWheelRule}</p>
+          </section>
+        )}
         {iee.enabled && iee.challengeOnFirstRoll && iee.events.length > 0 && (
           <p className="mt-3 border-l-2 border-amber pl-3 text-sm leading-relaxed text-zinc-200">
             {rt.ieeFirstRoll}

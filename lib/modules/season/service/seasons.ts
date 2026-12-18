@@ -23,6 +23,7 @@ import { log } from "@/lib/infrastructure/logger";
 import { notifySeasonParticipants } from "@/lib/modules/notifications/service";
 import { BoardConfigSchema, DEFAULT_SEASON_CONFIG, SeasonConfigSchema, type SeasonConfig } from "@/lib/engine";
 import { chapterLayoutChanged } from "@/lib/engine/board/milestones";
+import { courseForks } from "@/lib/engine/board/forks";
 import { expeditionChanged, expeditionConflict, expeditionKeys } from "@/lib/engine/board/expedition";
 import {
   boardMatchesConfig,
@@ -118,6 +119,7 @@ export async function createSeason(input: unknown): Promise<string> {
         regenerateOnSave: false,
       }) };
     }
+    if (config) validateForks(config.board);
     const [season] = await tx
       .insert(seasons)
       .values({ slug: parsed.slug, title: parsed.title, config: config ?? {} })
@@ -259,6 +261,15 @@ export async function resetSeason(seasonId: string): Promise<void> {
   log.info("season.reset.persisted", { actorId: actor.id, seasonId });
 }
 
+/** Changing the road graph would move runners between lanes and invalidate queued passes. */
+function validateForks(board: SeasonConfig["board"], launched?: SeasonConfig["board"]) {
+  if ((board.crossroads && (board.bypasses || !courseForks(board).length)) ||
+      (launched && (!!board.crossroads !== !!launched.crossroads ||
+        (launched.crossroads && (launched.size !== board.size || launched.loop !== board.loop))))) {
+    throw new AdminError("adminForksLocked");
+  }
+}
+
 /** A retired assignment keeps its snapshot. Only new reservations must still be offered. */
 async function validateExpedition(config: SeasonConfig, previous?: SeasonConfig) {
   if (expeditionConflict(config)) throw new AdminError("adminExpeditionPool");
@@ -328,6 +339,7 @@ export async function updateSeasonSettings(input: {
         throw new AdminError("adminExpeditionLocked");
       }
     }
+    validateForks(config.board, before?.status === "draft" ? undefined : previous?.success ? previous.data.board : DEFAULT_SEASON_CONFIG.board);
     await validateExpedition(config, previous?.success ? previous.data : undefined);
 
     await tx.update(seasons).set({ config, ...(input.rulesMd !== undefined ? { rulesMd: input.rulesMd } : {}) }).where(eq(seasons.id, input.seasonId));

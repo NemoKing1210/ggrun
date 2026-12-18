@@ -2,6 +2,7 @@
 
 import { CheckIcon, TrophyIcon } from "@heroicons/react/24/outline";
 import Image from "next/image";
+import { stepsToCross } from "@/lib/engine/board/forks";
 import type { RouteChapter } from "@/lib/engine/board/milestones";
 import { useI18n } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
@@ -35,9 +36,11 @@ export function ChapterLandmark({ chapter, trackHint }: {
 }
 
 /** Reached checkpoints come from confirmed turns. A player's position can change independently. */
-export function MilestoneStrip({ milestones, position, onLocate }: {
+export function MilestoneStrip({ milestones, position, size = 0, crossroads, onLocate }: {
   milestones?: RouteMilestones;
   position?: number;
+  size?: number;
+  crossroads?: boolean;
   onLocate?: (n: number) => void;
 }) {
   const { t } = useI18n();
@@ -60,7 +63,9 @@ export function MilestoneStrip({ milestones, position, onLocate }: {
         </div>
         {position !== undefined && next !== undefined && (
           <>
-            <p className="text-base font-semibold leading-tight text-amber">{format(m.next, { n: next, distance: next - position })}</p>
+            <p className="text-base font-semibold leading-tight text-amber">{format(m.next, {
+              n: next, distance: stepsToCross({ size, loop: false, crossroads }, position, next),
+            })}</p>
             {nextChapter && <ChapterLandmark chapter={nextChapter} trackHint="preferred" />}
             <p className="text-base leading-tight text-zinc-300">{m.reward}</p>
           </>

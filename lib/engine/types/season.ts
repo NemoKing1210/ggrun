@@ -21,6 +21,8 @@ export interface SeasonConfig {
     size: number;
     loop: boolean;
     bypasses?: boolean;
+    /** Two distinct numbered roads with a shared entrance and exit. */
+    crossroads?: boolean;
     bonusCount: number;
     penaltyCount: number;
     teleportCount: number;

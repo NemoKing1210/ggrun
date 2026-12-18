@@ -110,6 +110,26 @@ describe("dashboard movement and private rewards", () => {
     expect(screen.getByRole("button", { name: point })).toBeTruthy();
   });
 
+  it("counts the steps to cross a checkpoint in folded HQ even on a different lane", () => {
+    const m = t.board.milestones;
+    render(
+      <I18nProvider locale="en" t={t}>
+        <DashboardAdventure
+          userId="u" seasonId="s" seasonSlug="run" entries={{}} loop={false} theme="fantasy"
+          cells={Array.from({ length: 11 }, (_, position) => ({ position, cellType: "normal" as const }))}
+          rules={{ passDiceCount: 1, sides: 6, bonusAddsToRollOnPass: false, crossroads: true }}
+          milestones={{ positions: [8], reached: [] }}
+          player={{ seasonPlayerId: "p", username: "ada", position: 6 }}
+        >
+          <Submit result={{}} />
+        </DashboardAdventure>
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: `${t.core.dashboard.route} #6` }));
+    const strip = within(screen.getByRole("region", { name: m.heading }));
+    expect(strip.getByText(format(m.next, { n: 8, distance: 1 }))).toBeTruthy();
+  });
+
   it("waits for the peer preview to close before revealing a reward", async () => {
     mount({}, true);
     const title = format(t.iee.panel.peer.title, { name: "eve" });

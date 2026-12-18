@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_ART, type BoardObjectView } from "@/lib/engine/types";
 import { I18nProvider } from "@/lib/i18n/client";
 import type { Locale } from "@/lib/i18n/config";
 import { getDictionary } from "@/lib/i18n/dictionaries";
-import type { ComponentProps } from "react";
+import { format } from "@/lib/i18n/format";
+import { StrictMode, type ComponentProps } from "react";
 import { MapReferenceDialog, type MapReferenceTarget } from "./MapReferenceDialog";
+
+const inspect = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/modules/iee/actions/peer-inventory", () => ({ getPeerInventoryAction: inspect }));
 
 const cells = [
   { position: 0, cellType: "start" },
@@ -20,13 +24,13 @@ const mapObject: BoardObjectView = {
   owner: { username: "alice", displayName: "Alice" },
 };
 const t = getDictionary("en");
-function card(target: MapReferenceTarget, extra: Partial<ComponentProps<typeof MapReferenceDialog>> = {}, locale: Locale = "en") {
+function card(target: MapReferenceTarget | null, extra: Partial<ComponentProps<typeof MapReferenceDialog>> = {}, locale: Locale = "en") {
   return <I18nProvider locale={locale} t={getDictionary(locale)}>
     <MapReferenceDialog target={target} cells={cells} players={[]} objects={[]} loop={false}
       rulesHref="/seasons/elder-run/rules" onClose={() => {}} {...extra} />
   </I18nProvider>;
 }
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); inspect.mockReset(); });
 
 describe("map reference", () => {
   it("explains the turn and the cell types on this season’s course, with a link to its rules", () => {
@@ -94,5 +98,82 @@ describe("map reference", () => {
     expect(screen.getByRole("tooltip").textContent).toBe(t.profile.presence.never);
     rerender(card(target, { players: [{ ...player, position: 2 }] }));
     expect(screen.getByText(t.board.cell.nobody)).toBeTruthy();
+  });
+
+  it("opens one read-only bag, follows the selected player and returns focus to the token on Escape", async () => {
+    const player = { seasonPlayerId: "p", username: "alice", displayName: "Alice", position: 1, canInspectInventory: true,
+      currentGame: { title: "Crossing", platform: null, genres: [], description: null } };
+    const target = { kind: "players", position: 1, peerId: "p" } as const;
+    const onClose = vi.fn();
+    const view = (open: boolean, players = [player]) => (
+      <StrictMode>
+        <button>Token</button>
+        {card(open ? target : null, { players, onClose })}
+      </StrictMode>
+    );
+    const { rerender } = render(view(false));
+    const token = screen.getByRole("button");
+    token.focus();
+    inspect.mockResolvedValueOnce({ items: [], statuses: [], itemsHidden: true });
+    rerender(view(true));
+    const peer = t.iee.panel.peer;
+    const dialog = within(screen.getByRole("dialog", { name: format(peer.title, { name: "Alice" }) }));
+    await dialog.findByText(peer.hidden);
+    expect(dialog.getByText(peer.readOnly)).toBeTruthy();
+    expect(dialog.getByRole("link", { name: "@alice" }).getAttribute("href")).toBe("/players/alice");
+    expect(dialog.getByText("Crossing")).toBeTruthy();
+    rerender(view(true, [
+      { ...player, position: 2 },
+      { ...player, seasonPlayerId: "q", username: "bob", displayName: "Bob" },
+    ]));
+    expect(dialog.getByText("#2")).toBeTruthy();
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("p");
+    inspect.mockResolvedValueOnce(null);
+    fireEvent.click(dialog.getByRole("button", { name: peer.refresh }));
+    await dialog.findByText(peer.unavailable);
+    expect(inspect).toHaveBeenLastCalledWith("p");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+    rerender(view(false));
+    await waitFor(() => expect(document.activeElement).toBe(token));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("only requests permitted inventories and ignores late responses when access disappears", async () => {
+    const player = { seasonPlayerId: "p", username: "alice", position: 1 };
+    const target = { kind: "players", position: 1, peerId: "p" } as const;
+    const publicView = card(target, { players: [player] });
+    const { rerender } = render(publicView);
+    expect(screen.getByRole("link", { name: "alice" })).toBeTruthy();
+    expect(inspect).not.toHaveBeenCalled();
+    const pending = Promise.withResolvers<null>();
+    inspect.mockReturnValueOnce(pending.promise);
+    rerender(card(target, { players: [{ ...player, canInspectInventory: true }] }));
+    expect(screen.getByText(t.iee.panel.peer.loading)).toBeTruthy();
+    rerender(publicView);
+    await act(async () => pending.resolve(null));
+    expect(screen.queryByText(t.iee.panel.peer.unavailable)).toBeNull();
+    expect(screen.getByRole("link", { name: "alice" })).toBeTruthy();
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("p");
+  });
+
+  it("waits for a selection on a shared stop and returns to that player's button", async () => {
+    const players = ["alice", "bob"].map((username) => ({
+      seasonPlayerId: `id-${username}`, username, position: 1, canInspectInventory: true,
+    }));
+    render(card({ kind: "players", position: 1 }, { players }));
+    const picker = screen.getByRole("dialog");
+    const name = format(t.iee.panel.peer.title, { name: "bob" });
+    const button = within(picker).getByRole("button", { name });
+    expect(within(picker).getByRole("button", { name: format(t.iee.panel.peer.title, { name: "alice" }) })).toBeTruthy();
+    expect(inspect).not.toHaveBeenCalled();
+    inspect.mockResolvedValueOnce({ items: [], statuses: [], itemsHidden: false });
+    button.focus();
+    fireEvent.click(button);
+    await within(screen.getByRole("dialog", { name })).findByText(t.iee.panel.peer.empty);
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("id-bob");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.getByRole("dialog")).toBe(picker);
   });
 });

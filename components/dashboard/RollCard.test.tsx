@@ -20,8 +20,12 @@ const d = t.core.dashboard;
 const actions = vi.hoisted(() => ({
   roll: vi.fn(),
   resolve: vi.fn(),
+  accept: vi.fn(),
+  refresh: vi.fn(),
 }));
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: actions.refresh }) }));
+vi.mock("@/lib/modules/game/actions/difficulty-challenge", () => ({ acceptDifficultyChallengeAction: actions.accept }));
 vi.mock("@/lib/modules/player/actions/game", () => ({
   rollAction: actions.roll,
   resolveAction: actions.resolve,
@@ -58,6 +62,7 @@ const openRoll = (over: Partial<OpenRollView> = {}): OpenRollView => ({
 
 function card(over: {
   bypass?: Parameters<typeof RollCard>[0]["bypass"];
+  fork?: Parameters<typeof RollCard>[0]["fork"];
   tacticalStops?: Parameters<typeof RollCard>[0]["tacticalStops"];
   openRoll?: OpenRollView | null;
   pendingReroll?: PendingRerollView | null;
@@ -71,6 +76,7 @@ function card(over: {
   reacting?: boolean;
   choosing?: boolean;
   openingChallenge?: boolean;
+  difficultyChallenge?: "available" | "accepted";
   opener?: Parameters<typeof RollCard>[0]["opener"];
   peers?: Parameters<typeof RollCard>[0]["peers"];
   conditions?: Parameters<typeof RollCard>[0]["conditions"];
@@ -81,6 +87,7 @@ function card(over: {
         seasonPlayerId="sp1"
         tacticalStops={over.tacticalStops}
         bypass={over.bypass}
+        fork={over.fork}
         openRoll={over.openRoll ?? null}
         pendingReroll={over.pendingReroll ?? null}
         pendingCompletion={over.pendingCompletion ?? null}
@@ -93,6 +100,7 @@ function card(over: {
         {...(over.reacting !== undefined ? { reacting: over.reacting } : {})}
         {...(over.choosing !== undefined ? { choosing: over.choosing } : {})}
         openingChallenge={over.openingChallenge}
+        difficultyChallenge={over.difficultyChallenge}
         opener={over.opener}
         peers={over.peers}
         {...(over.conditions !== undefined ? { conditions: over.conditions } : {})}
@@ -110,6 +118,8 @@ const formOf = (el: HTMLElement) => el.closest("form") as HTMLFormElement;
 beforeEach(() => {
   actions.roll.mockReset();
   actions.resolve.mockReset();
+  actions.accept.mockReset().mockResolvedValue({ ok: true });
+  actions.refresh.mockReset();
   actions.roll.mockResolvedValue({});
   actions.resolve.mockResolvedValue({});
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -135,6 +145,105 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("RollCard maximum difficulty", () => {
+  const c = d.difficultyChallenge;
+  const offer = { openRoll: openRoll(), difficultyChallenge: "available" } as const;
+  const committed = { openRoll: openRoll(), difficultyChallenge: "accepted" } as const;
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+  it("only offers a choice on an open game before a report, approval or reaction", () => {
+    const view = renderCard({ openRoll: openRoll() });
+    expect(screen.queryByText(c.offer)).toBeNull();
+    const request = { id: "p", reason: "Request", requestedAt: new Date().toISOString() };
+    for (const over of [
+      { openRoll: null }, { openRoll: openRoll({ game: null }) }, { reacting: true }, { choosing: true },
+      { pendingCompletion: { ...request, rating: 7, outcome: "passed" as const } },
+      { pendingReroll: request }, { rerollApproved: true }, { rerollApproved: "technical" as const },
+    ]) {
+      view.rerender(card({ ...offer, ...over }));
+      expect(screen.queryByRole("button", { name: c.review })).toBeNull();
+    }
+    expect(actions.accept).not.toHaveBeenCalled();
+  });
+
+  it("discloses both stakes and the reroll lock, leaving the ordinary game untouched on cancel", () => {
+    renderCard(offer);
+    const choices = within(screen.getByRole("region", { name: c.offer }));
+    expect(choices.getByText(format(c.pass, { steps: 3 }))).toBeTruthy();
+    expect(choices.getByText(format(c.drop, { steps: 3 }))).toBeTruthy();
+    fireEvent.click(button(c.review));
+    const dialog = within(screen.getByRole("dialog", { name: c.title }));
+    for (const text of [c.timing, c.rule, c.extra, c.lock, "Doom"]) expect(dialog.getByText(text)).toBeTruthy();
+    expect(dialog.queryByText(c.technical)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: d.cancel }));
+    expect(button(d.rerollButton).disabled).toBe(false);
+    expect(actions.accept).not.toHaveBeenCalled();
+  });
+
+  it("commits only this roll, blocks ordinary rerolls immediately and retains technical requests", async () => {
+    const view = renderCard({ ...offer, technicalReplacements: true });
+    fireEvent.click(button(c.review));
+    expect(screen.getByText(c.technical, { exact: false })).toBeTruthy();
+    await act(async () => { fireEvent.click(button(c.accept)); });
+    expect(actions.accept).toHaveBeenCalledExactlyOnceWith("r1");
+    expect(actions.refresh).toHaveBeenCalledOnce();
+    expect(button(d.rerollButton).disabled).toBe(true);
+    expect(button(d.rerollButton).title).toBe(c.lock);
+    expect(button(d.technical.label).disabled).toBe(false);
+    expect(screen.getByText(c.accepted)).toBeTruthy();
+    view.rerender(card({ ...offer, openRoll: openRoll({ id: "r2" }) }));
+    expect(button(d.rerollButton).disabled).toBe(false);
+    expect(screen.queryByText(c.accepted)).toBeNull();
+    expect(button(c.review).disabled).toBe(false);
+  });
+
+  it("can retry a refusal or a failed request without claiming that the challenge is active", async () => {
+    actions.accept.mockResolvedValueOnce({ error: "Refused" }).mockRejectedValueOnce(new Error("Offline"));
+    renderCard(offer);
+    fireEvent.click(button(c.review));
+    for (const message of ["Refused", c.error]) {
+      await act(async () => { fireEvent.click(button(c.accept)); });
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(screen.queryByText(c.accepted)).toBeNull();
+      expect(actions.refresh).not.toHaveBeenCalled();
+    }
+  });
+
+  it("requires a fresh attestation for a pass and submits it only on explicit consent", async () => {
+    renderCard(committed);
+    fireEvent.click(button(d.passedButton));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(c.evidence)).toBeTruthy();
+    expect(dialog.getByText(c.rule)).toBeTruthy();
+    const attest = () => fireEvent.click(screen.getByRole("switch", { name: c.attest }));
+    const report = () => formOf(button(d.submit));
+    expect(button(d.submit).disabled).toBe(true);
+    expect(new FormData(report()).has("difficultyConfirmed")).toBe(false);
+    fireEvent.submit(report());
+    expect(actions.resolve).not.toHaveBeenCalled();
+    attest();
+    expect(button(d.submit).disabled).toBe(false);
+    fireEvent.click(button(d.cancel));
+    fireEvent.click(button(d.passedButton));
+    expect(button(d.submit).disabled).toBe(true);
+    attest();
+    await act(async () => { fireEvent.click(button(d.submit)); });
+    const data = actions.resolve.mock.calls[0][1] as FormData;
+    expect(data.get("outcome")).toBe("passed");
+    expect(data.getAll("difficultyConfirmed")).toEqual(["1"]);
+  });
+
+  it("shows the extra penalty on drop and allows a technical replacement after approval", () => {
+    renderCard({ ...committed, technicalReplacements: true, rerollApproved: "technical" });
+    expect(button(d.technical.replace).disabled).toBe(false);
+    fireEvent.click(button(d.dropButton));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(format(c.drop, { steps: 3 }))).toBeTruthy();
+    expect(dialog.queryByRole("switch", { name: c.attest })).toBeNull();
+    expect(new FormData(formOf(dialog.getByRole("button", { name: d.dropButton }))).has("difficultyConfirmed")).toBe(false);
+  });
 });
 
 describe("RollCard technical replacements", () => {
@@ -431,6 +540,70 @@ describe("RollCard open roll", () => {
 });
 
 describe("RollCard resolve modals", () => {
+  function withFork(goal: number) {
+    return (
+      <TurnFeedbackContext.Provider value={{ goal, holdInventory: () => () => {}, capture: (promise) => promise }}>
+        {card({
+          openRoll: openRoll(), tacticalStops: { available: 1, position: 2, finish: 30, crossroads: true },
+          fork: {
+            start: 2, mainEnd: 6, end: 9,
+            cells: [
+              { position: 3, cellType: "normal" },
+              { position: 4, cellType: "bonus", config: { amount: 3, steps: 2 } },
+              { position: 5, cellType: "normal" },
+              { position: 6, cellType: "normal" },
+              { position: 7, cellType: "teleport", config: { target: 10 } },
+              { position: 8, cellType: "penalty", config: { amount: 4, steps: 1 } },
+            ],
+          },
+        })}
+      </TurnFeedbackContext.Provider>
+    );
+  }
+
+  it("compares the real cells, defaults to main and submits only the chosen plan", async () => {
+    render(withFork(5));
+    const f = t.board.forks;
+    fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
+    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    expect(screen.getByText(format(f.heading, { start: 2, end: 9 }))).toBeTruthy();
+    const main = within(screen.getByRole("list", { name: f.main }));
+    const short = within(screen.getByRole("list", { name: f.short }));
+    expect(main.getAllByRole("listitem")).toHaveLength(4);
+    expect(main.getByText("+3")).toBeTruthy();
+    expect(main.getByText(format(t.board.bypass.shift, { n: "+2" }))).toBeTruthy();
+    expect(short.getAllByRole("listitem")).toHaveLength(2);
+    expect(short.getByText("-4")).toBeTruthy();
+    expect(short.getByText(format(t.board.bypass.shift, { n: -1 }))).toBeTruthy();
+    expect(short.getByText("#10")).toBeTruthy();
+    expect(new FormData(form).has("bypass")).toBe(false);
+    const choose = screen.getByRole("switch", { name: f.choose });
+    fireEvent.click(choose);
+    expect(new FormData(form).get("bypass")).toBe("fork:2");
+    fireEvent.click(screen.getByRole("switch", { name: format(t.iee.stops.confirm, { position: 5 }) }));
+    expect(new FormData(form).has("bypass")).toBe(false);
+    expect(new FormData(form).get("stopAt")).toBe("5");
+    fireEvent.click(choose);
+    fireEvent.submit(form);
+    await waitFor(() => expect(actions.resolve).toHaveBeenCalledTimes(1));
+    const submitted = actions.resolve.mock.calls[0][1] as FormData;
+    expect(submitted.get("bypass")).toBe("fork:2");
+    expect(submitted.has("stopAt")).toBe(false);
+  });
+
+  it("keeps a second-lane marker from spending a stop, and discards a cancelled road choice", () => {
+    render(withFork(7));
+    expect(screen.getByText(t.board.forks.offRoute)).toBeTruthy();
+    const open = () => fireEvent.click(screen.getByRole("button", { name: d.passedButton }));
+    open();
+    const form = formOf(screen.getByRole("button", { name: d.submit }));
+    expect(within(form).queryByRole("switch", { name: format(t.iee.stops.confirm, { position: 7 }) })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: t.board.forks.choose }));
+    fireEvent.click(within(form).getByRole("button", { name: d.cancel }));
+    open();
+    expect(screen.getByRole("switch", { name: t.board.forks.choose }).getAttribute("aria-checked")).toBe("false");
+  });
+
   function withGoal(goal: number | null, available = 1, bypass?: Parameters<typeof RollCard>[0]["bypass"]) {
     return (
       <TurnFeedbackContext.Provider value={{ goal, holdInventory: () => () => {}, capture: (promise) => promise }}>

@@ -27,7 +27,10 @@ export async function loadBoardInfo(seasonId: string): Promise<BoardInfo> {
   const main = await getMainBoard(seasonId);
   const cells = main ? await getBoardCells(main.id) : [];
   const size = cells.length > 0 ? Math.max(...cells.map((c) => c.position)) + 1 : settings.size;
-  return { size, loop: settings.loop, finishAt: cells.find((c) => c.cellType === "finish")?.position ?? null };
+  return {
+    size, loop: settings.loop, ...(settings.crossroads && { crossroads: true }),
+    finishAt: cells.find((c) => c.cellType === "finish")?.position ?? null,
+  };
 }
 
 export interface ContextInput {

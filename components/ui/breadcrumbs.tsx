@@ -34,6 +34,9 @@ function getLabel(
     }
     case "board":
       return t.core.nav.board;
+    case "expedition":
+      if (prev === "board" && index === 1) return t.board.forks.title;
+      return segment;
     case "leaderboard":
       return t.core.nav.leaderboard;
     case "feed":

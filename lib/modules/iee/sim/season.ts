@@ -303,7 +303,7 @@ export function simSeason(input: SimSeasonInput) {
         break;
       }
     }
-    return { size: config.board.size, loop: config.board.loop, finishAt };
+    return { size: config.board.size, loop: config.board.loop, crossroads: config.board.crossroads, finishAt };
   })();
 
   const playerOf = (id: string): SimPlayer => {

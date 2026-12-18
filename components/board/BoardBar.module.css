@@ -1,0 +1,70 @@
+.bar {
+  position: relative;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1.15vw, 22px);
+  flex: none;
+  padding: 7px 14px;
+  background: #1b1d19;
+  border-bottom: 1px solid #494b40;
+}
+.menu { position: relative; }
+.toggle, .link, .account, .title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.toggle { min-width: 44px; height: 44px; justify-content: center; padding: 0 14px; }
+.toggle svg { width: 22px; stroke-width: 2; }
+.title { flex: 1; min-width: 0; }
+.title h1 {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 500 clamp(17px, 1.5vw, 26px)/1.2 var(--font-stencil), sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .045em;
+  color: #f3edda;
+}
+.title:has(small) { flex-direction: column; align-items: start; gap: 2px; }
+.title:has(small) h1, .title small { max-width: 100%; }
+.title small { font-size: 15px; line-height: 1.1; color: #c9c6b3; }
+.controls { min-width: 0; }
+.dropdown {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  width: min(310px, 100vw - 24px);
+  max-height: calc(100dvh - 70px);
+  padding: 8px;
+  background: #1b1d19;
+  border: 1px solid #55564b;
+  border-top: 2px solid var(--hud-amber);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: 4px 4px 0 #11130f99;
+}
+.views { padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid #45463b; }
+.views button { flex: 1 1 40%; justify-content: center; }
+.link { min-height: 42px; color: #ebe9d9; padding: 6px 12px; font-size: 17px; }
+.link svg { width: 20px; color: var(--hud-amber); }
+.link:hover, .link:focus-visible { background: #393323; color: var(--hud-amber); }
+.account { border-top: 1px solid #45463b; margin-top: 4px; padding: 6px 4px 0; justify-content: space-between; }
+@media (max-width: 1090px) {
+  .bar { padding: 5px 8px; }
+  .toggle { padding-inline: 8px; }
+  .toggle span { display: none; }
+}
+@media (max-width: 900px) {
+  .title > :not(h1) { display: none; }
+}
+@media (max-width: 720px) and (min-height: 481px), (max-width: 560px) {
+  .bar { flex-wrap: wrap; gap: 5px 10px; }
+  .controls { flex-basis: 100%; order: 1; }
+  .title h1 { font-size: clamp(14px, 4vw, 19px); }
+}
+@media (max-height: 480px) and (orientation: landscape) {
+  .bar { padding-block: 2px; }
+}

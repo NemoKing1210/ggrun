@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, isNotNull } from "drizzle-orm";
 
 import { db } from "@/lib/infrastructure/db";
 import {
@@ -210,6 +210,7 @@ export async function applyResolvedTurn(
     config,
     setting,
     outcome,
+    maxDifficulty: !!input.roll.maxDifficultyAcceptedAt,
     dice: diceDraws.rng,
     stopAt: input.stop?.target,
     bypass: input.bypass,
@@ -274,7 +275,7 @@ async function pauseForReaction(
   };
   const decisions: DecisionNote[] = [];
   const opened = await db.transaction(async (tx) => {
-    await lockForReport(tx, sp.id, input.roll.id, input.completionRequestId);
+    await lockForReport(tx, sp.id, input.roll.id, input.completionRequestId, !!input.roll.maxDifficultyAcceptedAt);
     const exec = await executionContext({
       tx,
       seasonId: sp.seasonId,
@@ -352,6 +353,7 @@ export async function answerReactionWindow(input: {
     config,
     setting,
     outcome: context.outcome,
+    maxDifficulty: !!roll.maxDifficultyAcceptedAt,
     dice: diceRng,
     stopAt: context.stop?.target,
     bypass: context.bypass,
@@ -431,6 +433,7 @@ async function playOnce(input: {
   sp: SeasonPlayer;
   config: SeasonConfig;
   setting: TurnSetting;
+  maxDifficulty: boolean;
   outcome: "passed" | "dropped";
   stopAt?: number;
   bypass?: string;
@@ -453,6 +456,7 @@ async function playOnce(input: {
         })
       : null;
   const played = playTurn({
+    maxDifficulty: input.maxDifficulty,
     position: sp.position,
     balancePoints: sp.balancePoints,
     streakPass: sp.streakPass,
@@ -571,7 +575,9 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
         notes: t.notes,
         rating: t.rating,
       })
-      .where(and(eq(gameRolls.id, roll.id), inArray(gameRolls.status, ["rolled", "in_progress"])))
+      .where(and(eq(gameRolls.id, roll.id), inArray(gameRolls.status, ["rolled", "in_progress"]),
+        // A second tab may have committed to a challenge while this turn was being computed.
+        roll.maxDifficultyAcceptedAt ? isNotNull(gameRolls.maxDifficultyAcceptedAt) : isNull(gameRolls.maxDifficultyAcceptedAt)))
       .returning({ id: gameRolls.id });
     // Concurrent resolutions must not write (or broadcast) a second move for the same roll.
     if (!claimedRoll) throw new GameLoopError("gameRollAlreadyResolved");
@@ -634,6 +640,7 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
       board: {
         size: cells.length > 0 ? Math.max(...cells.map((c) => c.position)) + 1 : config.board.size,
         loop: config.board.loop,
+        ...(config.board.crossroads && { crossroads: true }),
         finishAt: cells.find((c) => c.cellType === "finish")?.position ?? null,
       },
       decisions,
@@ -753,6 +760,7 @@ async function writeTurn(t: TurnWrite): Promise<ResolvedTurnResult> {
           dice: played.diceResults,
           notes: t.notes,
           rating: t.rating,
+          ...(roll.maxDifficultyAcceptedAt ? { maxDifficulty: true } : {}),
           ...(t.feedExtra ?? {}),
         },
       },

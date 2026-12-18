@@ -11,6 +11,7 @@
  */
 import { applyCellEffect } from "../board/cell-effects";
 import { findBypass } from "../board/bypass";
+import { forkWalk, landingDestination } from "../board/forks";
 import { canStopAt, tacticalStopsEnabled } from "../board/tactical-stops";
 import {
   applyMovementModifiers,
@@ -46,6 +47,8 @@ export interface FiredObject {
 }
 
 export interface PlayTurnInput {
+  /** Persisted on the game before reporting. Never inferred from the outcome. */
+  maxDifficulty?: boolean;
   /** Where the holder stands and what they hold before the turn. */
   position: number;
   balancePoints: number;
@@ -58,7 +61,7 @@ export interface PlayTurnInput {
   cellAt: (position: number) => TurnCell | null;
   /** A target the player armed before the throw, backed by an available charge. */
   stopAt?: number;
-  /** The specific pair chosen before the dice, verified again on replay. */
+  /** The bypass pair or junction chosen before the dice, verified again on replay. */
   bypass?: string;
   /** The holder's statuses at one hook — loaded once, queried per hook. */
   hooks: (hook: TurnHook, turn: HookTurnContext) => IeeModifiers;
@@ -159,6 +162,22 @@ function plannedStop(input: PlayTurnInput, back: boolean, afterMove: IeeModifier
   if (cell && cell.cellType !== "finish") return stopAt;
 }
 
+/** Each edge crossing a gap in cell numbers is one real step, never a walk via the other lane. */
+function routeSegments(from: number, route: readonly number[], steps: number): JourneySegment[] {
+  const segments: JourneySegment[] = [];
+  for (const to of route.slice(0, Math.abs(steps))) {
+    const last = segments.at(-1);
+    if (last && last.to - last.from === last.steps && Math.abs(to - from) === 1) {
+      last.to = to;
+      last.steps += to - from;
+    } else {
+      segments.push({ kind: "walk", from, to, steps: Math.sign(to - from) });
+    }
+    from = to;
+  }
+  return segments;
+}
+
 export function playTurn(input: PlayTurnInput): PlayedTurn {
   const { config, turn } = input;
 
@@ -185,6 +204,7 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
   const result = diceResult(thrown.faces, dice.sides, reaction ? withReaction(afterDice, reaction) : afterDice);
   // 6 — the move the result makes, before the step modifiers.
   const raw = resolveMovement({
+    maxDifficulty: input.maxDifficulty,
     currentPosition: input.position,
     balancePoints: input.balancePoints,
     outcome: turn.outcome,
@@ -196,32 +216,50 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     dice: { faces: thrown.faces, result: result.result, direction: result.direction },
   });
 
+  const back = result.direction === null ? turn.outcome === "dropped" : result.direction === "back";
+  // Keep distance separate from cell numbers. A spring may extend the move all the
+  // way to the edge, so resolve the lane once for the whole stretch ahead.
+  const crossroads = config.board.crossroads && !config.board.loop;
+  const choice = turn.outcome === "passed" && !back && input.stopAt === undefined ? input.bypass : undefined;
+  const route = crossroads
+    ? forkWalk(config.board, input.position, back ? -config.board.size : config.board.size, choice)
+    : undefined;
+  const onRoute = (linear: number) => route
+    ? route[Math.min(route.length, Math.abs(linear - input.position)) - 1] ?? input.position
+    : linear;
   const afterMove = input.hooks("afterMovement", {
     ...turn,
     diceResults: raw.diceResults,
     diceCount: dice.count,
     diceSides: dice.sides,
     fromPosition: input.position,
-    toPosition: raw.newPosition,
+    toPosition: onRoute(raw.newPosition),
     balancePoints: raw.newBalancePoints,
   });
-  const moved = applyMovementModifiers(raw, afterMove, config.board, input.position);
+  // The normal movement pipeline clips to the board edge before applying a
+  // step modifier. On a branching course that edge can be fewer steps away.
+  const bounded = route && Math.abs(raw.signedSteps) > route.length
+    ? { ...raw, newPosition: input.position + (back ? -route.length : route.length) }
+    : raw;
+  const moved = applyMovementModifiers(bounded, afterMove, config.board, input.position);
   const moveCancelled = afterMove.cancelMove;
 
   // 7 — the path (wave D, spec §7.7): the move walks to where it ends, and the
   // objects on its way act. An object can prevent the landing. A tactical stop keeps it.
-  const back = result.direction === null ? turn.outcome === "dropped" : result.direction === "back";
   // Position overrides specify a destination only. A regular move also knows the full
   // distance behind its wrapped destination, including complete circuits of the board.
   const directedSteps = (back ? -1 : 1) * (raw.signedSteps + moved.positionAdjustment);
   const hasLoopDistance = config.board.loop && afterMove.forcedPosition === null && directedSteps >= 0;
+  const direct = !!crossroads && afterMove.forcedPosition !== null;
+  const destinationPosition = direct ? moved.newPosition : onRoute(moved.newPosition);
   const walk = walkPath({
     from: input.position,
-    to: moved.newPosition,
+    to: destinationPosition,
     back,
     board: config.board,
+    route: route && { cells: route, distance: Math.abs(moved.newPosition - input.position) },
     distance: hasLoopDistance ? directedSteps : undefined,
-    cancelled: moveCancelled,
+    cancelled: moveCancelled || direct,
     stopAt: plannedStop(input, back, afterMove),
     objectAt: input.objectAt,
     turn: {
@@ -230,18 +268,23 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
       diceCount: dice.count,
       diceSides: dice.sides,
       fromPosition: input.position,
-      toPosition: moved.newPosition,
+      toPosition: destinationPosition,
       balancePoints: moved.newBalancePoints,
     },
   });
 
   // A push is no walk: it moves the mover from the object's cell, back no further than the start (§6.18).
-  let finalPosition = walk.stoppedAt === null ? walk.end : normalizePosition(Math.max(0, walk.stoppedAt + walk.push), config.board);
+  let finalPosition = walk.end;
+  if (walk.stoppedAt !== null) {
+    finalPosition = crossroads
+      ? forkWalk(config.board, walk.stoppedAt, walk.push).at(-1) ?? walk.stoppedAt
+      : normalizePosition(Math.max(0, walk.stoppedAt + walk.push), config.board);
+  }
   const movedTo = finalPosition;
-  const segments: JourneySegment[] = [];
-  if (walk.steps !== 0) {
+  const segments: JourneySegment[] = route ? routeSegments(input.position, route, walk.steps) : [];
+  if (!route && walk.steps !== 0) {
     segments.push({ kind: "walk", from: input.position, to: walk.end, steps: walk.steps });
-  } else if (walk.end !== input.position) {
+  } else if (!walk.steps && walk.end !== input.position) {
     // An explicit position can take precedence even when the regular move was cancelled.
     segments.push({ kind: "relocate", from: input.position, to: walk.end, steps: 0 });
   }
@@ -254,7 +297,7 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
 
   // A cell fires only at the end of a move: a cancelled one lands nowhere, nor does one an object stopped.
   const destination = moveCancelled || walk.stoppedAt !== null ? null : input.cellAt(finalPosition);
-  const lane = input.bypass && input.stopAt === undefined && turn.outcome === "passed" && !back &&
+  const lane = !crossroads && input.bypass && input.stopAt === undefined && turn.outcome === "passed" && !back &&
     afterMove.forcedPosition === null && destination
     ? findBypass(config.board, { ...config.dice, ...config.points }, input.position, input.balancePoints, input.cellAt)
     : undefined;
@@ -277,11 +320,11 @@ export function playTurn(input: PlayTurnInput): PlayedTurn {
     const beforeCell = input.hooks("beforeCellEffect", cellTurn);
     if (!beforeCell.skipCellEffect) {
       const effect = applyCellEffect(landed, finalPosition, balance);
-      finalPosition = normalizePosition(effect.position, config.board);
+      const key = typeof landed.config.effectKey === "string" ? landed.config.effectKey : landed.cellType;
+      finalPosition = landingDestination(config.board, movedTo, effect.position, key);
       if (finalPosition !== movedTo) {
         // Numeric bonus/penalty steps displace the token too. Only the teleport rule
         // should announce a portal, including when a custom cell uses that rule.
-        const key = typeof landed.config.effectKey === "string" ? landed.config.effectKey : landed.cellType;
         segments.push({ kind: key === "teleport" ? "teleport" : "relocate", from: movedTo, to: finalPosition, steps: 0 });
       }
       balance = effect.balancePoints;
@@ -381,6 +424,8 @@ export function walkPath(input: {
   to: number;
   back: boolean;
   board: SeasonConfig["board"];
+  /** Ordered cells to the edge of a branching course, including possible extensions. */
+  route?: { cells: readonly number[]; distance: number };
   /** Directed travel before wrapping, when the move carries its original distance. */
   distance?: number;
   cancelled: boolean;
@@ -390,14 +435,15 @@ export function walkPath(input: {
   /** What the objects' rules read of the turn: its roll, outcome and dice. */
   turn: HookTurnContext;
 }): WalkResult {
-  const { from, to, back, board } = input;
+  const { from, to, back, board, route } = input;
   const out: WalkResult = { end: to, steps: 0, stoppedAt: null, stoppedByChoice: false, push: 0, spin: null, fired: [] };
   if (input.cancelled) return out;
   const size = board.size;
   let remaining = board.loop ? (back ? from - to : to - from) : Math.abs(to - from);
-  if (board.loop) remaining = input.distance ?? ((remaining % size) + size) % size;
+  if (route) remaining = route.distance;
+  else if (board.loop) remaining = input.distance ?? ((remaining % size) + size) % size;
   const step = back ? -1 : 1;
-  if (!input.objectAt && input.stopAt === undefined) {
+  if (!route && !input.objectAt && input.stopAt === undefined) {
     out.steps = board.loop ? step * remaining : to - from;
     return out;
   }
@@ -415,8 +461,8 @@ export function walkPath(input: {
       at = normalizePosition(at + remaining * step, board);
       break;
     }
-    const next = at + step;
-    if (!board.loop && (next < 0 || next > size - 1)) break;
+    const next = route ? route.cells[Math.abs(out.steps)] : at + step;
+    if (next === undefined || (!board.loop && (next < 0 || next > size - 1))) break;
     at = board.loop ? ((next % size) + size) % size : next;
     remaining -= 1;
     out.steps += step;

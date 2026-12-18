@@ -13,15 +13,45 @@ day.
 
 ## 1. Creating a season
 
-1. `/admin` → "New season": title, slug (`run-2`), optionally clone the board
-   from a previous season.
-2. The new season is created in the `draft` status. Open "Board" and adjust
-   the cells: position, type (normal/start/finish/penalty/bonus/event/
-   teleport/custom), name, amount for penalty/bonus.
+1. In `/admin`, open **New season** and check the title and slug. **Course**
+   starts on **Grand expedition** for a fresh board. You can also pick
+   **Classic** (40 cells), **Short run** (24 cells) or clone an existing board.
+2. Save the draft. Finalize the layout in **Board** before editing individual
+   cells, names and effect values.
+
+### Grand expedition
+
+Try `/board/expedition` first. This independent interactive preview lets you
+choose a starting cell and compare roads without changing any season.
+
+The preset has four biomes of 30 cells each, eight forks, 24 bonuses and
+16 penalties. A pass moves forward 1d6 and a drop moves back 1d6. Positive
+points extend either move. Each generated penalty on this preset also sends
+the runner one step back, even after the roll spends their last points.
+Set up [chapter challenges](#route-chapters)
+separately to offer a task at cells 30, 60 and 90.
+
+- In a draft, **Branching paths** requires 11–200 cells with loops and
+  bypasses off. Expand **Forks on this course** to check each split and merge.
+  Forks start at cell 2 and repeat every 15 cells while the merge fits before
+  the finish. Launch locks the switch and, on branching boards, the size
+  and loop setting.
+- Changing the switch with automatic placement regenerates the draft on
+  save and replaces manual edits. Budget at least one bonus and one penalty
+  per fork. For manual placement, put bonuses on the main road and penalties
+  on the short road.
+- From cell 2, the main road visits 3–6 and reaches 9 in five steps. The
+  risky short road visits 7–8 and reaches 9 in three.
+- In HQ, a pass offers a choice at the first fork the roll could take
+  you past. Pick the short road before rolling or stay on the main road.
+  Choose either a tactical stop or a shortcut for that pass. Landing
+  exactly on the fork leaves the choice open. Once on a road, follow it
+  to the merge. Retreating from a merge uses the main road.
 
 ## 2. Season rules config
 
-`/admin/seasons/<id>` → the `season.config` JSON. Default:
+The classic course uses these base values in `season.config`. Check the
+selected preset and any overrides at `/admin/seasons/<id>`.
 
 ```json
 {

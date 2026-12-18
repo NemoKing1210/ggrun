@@ -2,6 +2,7 @@ import type { SeasonConfig, RollOutcome } from "./season";
 import type { IeeModifiers } from "./iee";
 
 export interface MovementInput {
+  maxDifficulty?: boolean;
   currentPosition: number;
   balancePoints: number;
   outcome: Exclude<RollOutcome, "rerolled">;

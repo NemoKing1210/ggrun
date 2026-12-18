@@ -24,7 +24,7 @@ export async function assertReportAvailable(
 }
 
 /** Requests and reaction windows leave the roll open, so they need an explicit row lock. */
-export async function lockForReport(tx: Tx, seasonPlayerId: string, rollId: string, completionRequestId?: string) {
-  if (!(await lockOpenRoll(tx, seasonPlayerId, rollId))) throw new GameLoopError("gameRollAlreadyResolved");
+export async function lockForReport(tx: Tx, seasonPlayerId: string, rollId: string, completionRequestId?: string, maxDifficulty?: boolean) {
+  if (!(await lockOpenRoll(tx, seasonPlayerId, rollId, maxDifficulty))) throw new GameLoopError("gameRollAlreadyResolved");
   await assertReportAvailable(seasonPlayerId, rollId, tx, { completionRequestId });
 }

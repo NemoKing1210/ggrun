@@ -5,6 +5,8 @@ import { eventLog, gameRolls, gamesCatalog, seasonPlayers, type User } from "@/d
 import { getCurrentUser } from "@/lib/infrastructure/auth/session";
 import { getBoardCells, getMainBoard, getSeasonById } from "@/lib/modules/season/repository/seasons";
 import { bypassForPlayer } from "@/lib/engine/board/bypass";
+import { canReachOnMain, forkForPlayer } from "@/lib/engine/board/fork-choice";
+import { forkKey } from "@/lib/engine/board/forks";
 import {
   countRerollsForGame,
   createCompletionRequest,
@@ -33,6 +35,7 @@ export async function resolveGameRoll(
     reason?: string;
     /** Request a technical replacement. Only a judge's recorded decision grants one. */
     technical?: boolean;
+    difficultyConfirmed?: boolean;
     /** Optional for passed — player comment. */
     comment?: string;
     /** Optional for passed — 1-10 rating. */
@@ -85,15 +88,26 @@ export async function resolveGameRoll(
 
   // Fail fast before loading the board or drawing a game. The write checks again under lock.
   await assertReportAvailable(sp.id, roll.id);
+  if (roll.maxDifficultyAcceptedAt && params.outcome === "passed" && !params.difficultyConfirmed) {
+    throw new GameLoopError("gameChallengeConfirm");
+  }
   if (params.technical && params.outcome !== "rerolled") throw new GameLoopError("gameNotAllowed");
   if (params.bypass !== undefined) {
-    if (params.outcome !== "passed" || params.stopAt !== undefined || !config.board.bypasses || config.board.loop) {
+    if (params.outcome !== "passed" || params.stopAt !== undefined || config.board.loop) {
       throw new GameLoopError("gameBypassInvalid");
     }
-    const board = await getMainBoard(sp.seasonId);
-    if (!board || bypassForPlayer(config, sp, await getBoardCells(board.id))?.key !== params.bypass) {
-      throw new GameLoopError("gameBypassInvalid");
+    if (config.board.crossroads) {
+      const fork = forkForPlayer(config, sp, !!roll.maxDifficultyAcceptedAt);
+      if (!fork || forkKey(fork) !== params.bypass) throw new GameLoopError("gameBypassInvalid");
+    } else {
+      const board = config.board.bypasses && await getMainBoard(sp.seasonId);
+      if (!board || bypassForPlayer(config, sp, await getBoardCells(board.id))?.key !== params.bypass) {
+        throw new GameLoopError("gameBypassInvalid");
+      }
     }
+  }
+  if (params.stopAt !== undefined && config.board.crossroads && !canReachOnMain(config.board, sp.position, params.stopAt)) {
+    throw new GameLoopError("gameStopInvalid");
   }
   const stop = params.stopAt === undefined ? undefined : await planStop(config, sp, params.outcome, params.stopAt);
 
@@ -115,6 +129,7 @@ export async function resolveGameRoll(
     const reason = params.reason?.trim() ?? "";
     if (!approved && reason.length < 5) throw new GameLoopError("formReasonRequired");
     if (!technical) {
+      if (roll.maxDifficultyAcceptedAt) throw new GameLoopError("gameChallengeLocked");
       if (!config.rerolls.allowed || !canReroll(sp.rerollsUsed, config)) throw new GameLoopError("gameRerollLimit");
       if (await countRerollsForGame(sp.id, roll.gameId) >= config.rerolls.limitPerGame) {
         throw new GameLoopError("gameRerollLimitForGame");
@@ -123,7 +138,7 @@ export async function resolveGameRoll(
     // The draw may involve a provider. Acquire the lock only when we are ready to write,
     // then recheck for a request or approval committed while this tab was waiting.
     const lockReroll = async (tx: Parameters<typeof lockForReport>[0]) => {
-      await lockForReport(tx, sp.id, roll.id);
+      await lockForReport(tx, sp.id, roll.id, undefined, !!roll.maxDifficultyAcceptedAt);
       if ((await getApprovedRerollForRoll(roll.id, tx))?.id !== approved?.id) throw new GameLoopError("gameNotAllowed");
     };
     if (approved || !rerollRequireApproval) {
@@ -142,7 +157,7 @@ export async function resolveGameRoll(
       const decisions: DecisionNote[] = [];
       await db.transaction(async (tx) => {
         await lockReroll(tx);
-        if (!(await endGameInFlight(tx, sp, config, roll.id, null))) throw new GameLoopError("gameRollAlreadyResolved");
+        if (!(await endGameInFlight(tx, sp, config, roll.id, null, technical && !!roll.maxDifficultyAcceptedAt))) throw new GameLoopError("gameRollAlreadyResolved");
         const started = await startNextGame(tx, sp, config, next, { origin: "reroll", replacedRollId: roll.id, item: null, decisions });
         if (!technical) {
           await tx.update(seasonPlayers).set({ rerollsUsed: sp.rerollsUsed + 1 }).where(eq(seasonPlayers.id, sp.id));
@@ -226,7 +241,7 @@ export async function resolveGameRoll(
     }
     const { outcome, bypass } = params;
     await db.transaction(async (tx) => {
-      await lockForReport(tx, sp.id, roll.id);
+      await lockForReport(tx, sp.id, roll.id, undefined, !!roll.maxDifficultyAcceptedAt);
       await createCompletionRequest(tx, sp.id, roll.id, outcome, reason, rating, stop, bypass);
       await tx.insert(eventLog).values({
         seasonId: sp.seasonId,

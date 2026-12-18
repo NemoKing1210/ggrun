@@ -3,6 +3,7 @@
 import { useActionState, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   ArrowPathIcon,
+  ArrowRightIcon,
   BoltIcon,
   BookOpenIcon,
   CheckCircleIcon,
@@ -19,8 +20,14 @@ import { Switch } from "@/components/ui/Switch";
 import { Textarea } from "@/components/ui/Textarea";
 import { canStopAt } from "@/lib/engine/board/tactical-stops";
 import type { Bypass } from "@/lib/engine/board/bypass";
+import { canReachOnMain } from "@/lib/engine/board/fork-choice";
+import { forkKey, type Fork } from "@/lib/engine/board/forks";
+import { cellRule, type InspectableCell } from "@/components/board/cell-guide";
+import { CELL_THEME } from "@/components/board/cell-theme";
+import { CellTypeIcon } from "@/components/board/CellTypeIcon";
 import { BypassPreview } from "@/components/board/field/BypassPreview";
 import { TurnFeedbackContext, useTurnFeedbackAction } from "./turn-feedback";
+import { AcceptedDifficulty, DifficultyOffer } from "./DifficultyChallenge";
 import { GameCompany } from "./GameCompany";
 import type { GamePeer } from "@/lib/modules/player/repository/game-tips";
 import { InlineGameCarousel, GameRollReveal } from "@/components/dashboard/GameRollCarousel";
@@ -73,10 +80,12 @@ export interface PendingCompletionView {
 }
 
 type PreviewGame = { title: string; coverUrl: string | null; platform: string | null };
+type ForkOffer = Fork & { cells: readonly InspectableCell[] };
 
 interface RollCardProps {
   bypass?: Bypass;
-  tacticalStops?: { available: number; position: number; finish: number };
+  fork?: ForkOffer;
+  tacticalStops?: { available: number; position: number; finish: number; crossroads?: boolean };
   seasonPlayerId: string;
   openRoll: OpenRollView | null;
   pendingReroll: PendingRerollView | null;
@@ -109,6 +118,7 @@ interface RollCardProps {
   choosing?: boolean;
   /** The initial draw may start a timed challenge before the game is chosen. */
   openingChallenge?: boolean;
+  difficultyChallenge?: "available" | "accepted";
   opener?: { title: string; hours: number | null };
   peers?: readonly GamePeer[];
   /** What the game in flight must be passed with (wave C, IEE spec §6.17). */
@@ -143,17 +153,67 @@ function ModalHeader({ title, subtitle }: { title: string; subtitle?: string | n
 
 type CarouselPhase = "idle" | "spinning" | "decelerating" | "revealed";
 
-/** Both choices are optional and expire when the dialog or the offered route changes. */
-function PassPlan({ target, bypass, pending }: { target: number | null; bypass?: Bypass; pending: boolean }) {
+function ForkPreview({ fork, short }: { fork: ForkOffer; short: boolean }) {
+  const { t } = useI18n();
+  const f = t.board.forks;
+  return (
+    <>
+      <h4 className="font-display text-sm uppercase tracking-wide text-amber">
+        {format(f.heading, { start: fork.start, end: fork.end })}
+      </h4>
+      {([false, true] as const).map((isShort) => {
+        const label = isShort ? f.short : f.main;
+        const cells = fork.cells.filter((cell) => (cell.position > fork.mainEnd) === isShort);
+        return (
+          <div key={label} className={`flex flex-wrap items-center justify-between gap-2 border-l-2 pl-2 ${short === isShort ? "border-amber text-amber" : "border-dim/40 text-zinc-300"}`}>
+            <span className="text-base font-semibold">{label}</span>
+            <ol aria-label={label} className="flex flex-wrap gap-1">
+              {cells.map((cell) => {
+                const { position, cellType } = cell;
+                const { points, target, steps } = cellRule(cell);
+                const amount = points ? (points > 0 ? `+${points}` : points) : null;
+                const shift = steps && target === undefined
+                  ? format(t.board.bypass.shift, { n: steps > 0 ? `+${steps}` : steps }) : null;
+                const caption = [`#${position}`, t.core.cellTypes[cellType],
+                  amount !== null && format(t.board.cell.amount, { n: amount }),
+                  shift,
+                  target !== undefined && format(t.board.cell.teleportTarget, { n: target }),
+                ].filter(Boolean).join(" · ");
+                return (
+                  <li key={position} title={caption} aria-label={caption}
+                    className={`flex min-w-11 items-center justify-center gap-1 border px-1.5 py-1 font-mono text-xs text-zinc-100 ${CELL_THEME[cellType].box}`}>
+                    {cellType !== "normal" && <CellTypeIcon type={cellType} className="size-4" />}
+                    #{position}
+                    {amount !== null && <strong className={(points ?? 0) > 0 ? "text-emerald-300" : "text-red-300"}>{amount}</strong>}
+                    {shift && <strong>{shift}</strong>}
+                    {target !== undefined && <>
+                      <ArrowRightIcon className="size-3" aria-hidden />
+                      <strong className="text-violet-300">#{target}</strong>
+                    </>}
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        );
+      })}
+      <p className="text-base leading-snug text-zinc-300">{f.details}</p>
+    </>
+  );
+}
+
+/** Choices expire when the dialog or the offered route changes. */
+function PassPlan({ target, bypass, fork, pending }: { target: number | null; bypass?: Bypass; fork?: ForkOffer; pending: boolean }) {
   const { t } = useI18n();
   const [choice, setChoice] = useState<"main" | "stop" | "bypass">("main");
+  const routeKey = fork ? forkKey(fork) : bypass?.key;
   return (
     <div className="flex flex-col gap-2">
-      {bypass && <div className="space-y-2 border border-sky-300/40 bg-sky-950/30 p-3">
-        <BypassPreview lane={bypass} />
+      {routeKey && <div className="space-y-2 border border-sky-300/40 bg-sky-950/30 p-3">
+        {fork ? <ForkPreview fork={fork} short={choice === "bypass"} /> : bypass && <BypassPreview lane={bypass} />}
         <Switch checked={choice === "bypass"} disabled={pending}
-          onChange={(v) => setChoice(v ? "bypass" : "main")} label={t.board.bypass.choose} />
-        {choice === "bypass" && <input type="hidden" name="bypass" value={bypass.key} />}
+          onChange={(v) => setChoice(v ? "bypass" : "main")} label={fork ? t.board.forks.choose : t.board.bypass.choose} />
+        {choice === "bypass" && <input type="hidden" name="bypass" value={routeKey} />}
       </div>}
       {target !== null && <div className="border border-amber/40 bg-amber/5 p-3">
         <Switch checked={choice === "stop"} disabled={pending}
@@ -161,13 +221,14 @@ function PassPlan({ target, bypass, pending }: { target: number | null; bypass?:
         <p className="mt-2 text-sm leading-snug text-zinc-300">{t.iee.stops.cost}</p>
         {choice === "stop" && <input type="hidden" name="stopAt" value={target} />}
       </div>}
-      {target !== null && bypass && <p className="text-sm text-dim">{t.board.bypass.exclusive}</p>}
+      {target !== null && routeKey && <p className="text-base text-dim">{fork ? t.board.forks.exclusive : t.board.bypass.exclusive}</p>}
     </div>
   );
 }
 
 export default function RollCard({
   bypass,
+  fork,
   tacticalStops,
   seasonPlayerId,
   openRoll,
@@ -182,6 +243,7 @@ export default function RollCard({
   reacting = false,
   choosing = false,
   openingChallenge = false,
+  difficultyChallenge,
   opener,
   peers = [],
   conditions = NO_CONDITIONS,
@@ -189,11 +251,20 @@ export default function RollCard({
   const { t } = useI18n();
   const d = t.core.dashboard;
   const technical = d.technical;
+  const challenge = d.difficultyChallenge;
+  // Keep the accepted roll locked while the server refresh is in flight.
+  const [acceptedRoll, setAcceptedRoll] = useState<string>();
+  const [confirmedRoll, setConfirmedRoll] = useState<string>();
+  const accepted = !!openRoll && (difficultyChallenge === "accepted" || acceptedRoll === openRoll.id);
+  const confirmed = accepted && confirmedRoll === openRoll.id;
   const [rollState, rollFormAction, rollPending] = useActionState(rollAction, initialState);
   const resolveWithFeedback = useTurnFeedbackAction(resolveAction);
   const { confirmedTurnId, goal } = useContext(TurnFeedbackContext) ?? {};
-  const stopTarget = tacticalStops?.available && canStopAt(goal, tacticalStops.position, tacticalStops.finish)
+  const marker = tacticalStops?.available && canStopAt(goal, tacticalStops.position, tacticalStops.finish)
     ? goal : null;
+  const offRoute = marker !== null && tacticalStops?.crossroads &&
+    !canReachOnMain({ size: tacticalStops.finish + 1, loop: false, crossroads: true }, tacticalStops.position, marker);
+  const stopTarget = offRoute ? null : marker;
   const [resolveState, resolveFormAction, resolvePending] = useActionState(resolveWithFeedback, initialState);
   const [rerollState, rerollFormAction, rerollPending] = useActionState(resolveAction, initialState);
   // A technical request always waits for a judge, even when normal rerolls are instant.
@@ -226,7 +297,7 @@ export default function RollCard({
   // Instant: the season needs no approval, or a judge has already given it.
   const freeSwap = approved === "technical" && technicalReplacements;
   const technicalDisabled = approved === "technical" && !technicalReplacements;
-  const rerollLocked = approved === "technical" ? technicalDisabled : rerollAvailability !== "allowed";
+  const rerollLocked = approved === "technical" ? technicalDisabled : accepted || rerollAvailability !== "allowed";
   const rerollApproved = !!approved && !rerollLocked;
   const rerollIsInstant = !rerollNeedsApproval || rerollApproved;
   const instantRerollPending = rerollPending && rerollIsInstant;
@@ -368,6 +439,7 @@ export default function RollCard({
   const rerollLabel = showPendingBanner ? pendingLabel : showCompletionPending ? d.pendingLabel
     : freeSwap ? technical.replace : rerollApproved ? d.rerollApprovedButton : d.rerollButton;
   const rerollTitle = technicalDisabled ? technical.unavailable : freeSwap ? technical.cost
+    : accepted ? challenge.lock
     : rerollAvailability === "disabled" ? d.rerollDisabledTitle : rerollLocked ? d.rerollLockedTitle
     : rerollApproved ? d.rerollApprovedHint : rerollLabel;
   const rerollButton = (
@@ -479,12 +551,18 @@ export default function RollCard({
                   <p className="mt-2 line-clamp-3 text-base leading-snug text-zinc-300">{game.description || d.rollHint}</p>
                 </div>
               </GameRollReveal>
+              {accepted ? <AcceptedDifficulty /> : difficultyChallenge === "available" && !approved &&
+                !showPendingBanner && !showCompletionPending && !showReacting && !choosing && (
+                  <DifficultyOffer key={`difficulty-${openRoll.id}`} rollId={openRoll.id} game={game.title}
+                    technical={technicalReplacements} disabled={busy} onAccept={setAcceptedRoll} />
+                )}
               <div className={styles.actions}>
                 <button type="button" className="hud-btn hud-btn-primary" onClick={() => setModal("details")}>
                   <BookOpenIcon aria-hidden />{t.core.gameInfo.details}
                 </button>
                 <button type="button" className="hud-btn" disabled={locked} onClick={() => {
                   setPassDialog((n) => n + 1);
+                  setConfirmedRoll(undefined);
                   setModal("pass");
                 }}>
                   <CheckCircleIcon className="text-emerald-400" aria-hidden />{d.passedButton}
@@ -500,6 +578,7 @@ export default function RollCard({
             <div className="border border-danger/30 bg-danger/5 p-4">
               <span className="font-mono text-xs text-dim">NO ENTRY</span>
               <p className="flex items-center gap-1.5 text-lg text-red-400"><ExclamationTriangleIcon className="size-5" aria-hidden />{d.missingCatalogEntry}</p>
+              {accepted && <AcceptedDifficulty />}
               {!canRequestTechnical && !freeSwap && !pendingReroll?.technical && <p className="mt-2 text-base">{d.missingCatalogHint}</p>}
               <div className="mt-3 flex flex-wrap gap-2">
                 {freeSwap && rerollButton}
@@ -557,7 +636,7 @@ export default function RollCard({
           <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-l-2 border-amber pl-3 text-sm">
             <span className="font-mono text-amber">{format(t.iee.stops.balance, { count: tacticalStops.available })}</span>
             <span className="text-zinc-300">
-              {!tacticalStops.available ? t.iee.stops.earn : stopTarget === null
+              {!tacticalStops.available ? t.iee.stops.earn : offRoute ? t.board.forks.offRoute : stopTarget === null
                 ? t.iee.stops.mark : format(t.iee.stops.ready, { position: stopTarget })}
             </span>
           </div>
@@ -576,6 +655,7 @@ export default function RollCard({
 
       <Modal open={modal === "drop" && !!openRoll} onClose={() => setModal(null)}>
         <ModalHeader title={d.dropModalTitle} subtitle={openRoll?.game?.title ?? null} />
+        {accepted && <AcceptedDifficulty />}
         <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>
         <form action={resolveFormAction} className="mt-4 flex flex-col gap-3">
           <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
@@ -599,14 +679,24 @@ export default function RollCard({
       <Modal open={modal === "pass" && !!openRoll} onClose={() => setModal(null)}>
         <ModalHeader title={d.passModalTitle} subtitle={openRoll?.game?.title ?? null} />
         <RollConditions conditions={conditions} />
+        {accepted && <AcceptedDifficulty />}
         <p className="mt-2 text-sm text-zinc-300">{d.publicNote}</p>
-        <form action={resolveFormAction} className="mt-4 flex flex-col gap-3">
+        <form action={resolveFormAction} className="mt-4 flex flex-col gap-3"
+          onSubmit={(event) => { if (accepted && !confirmed) event.preventDefault(); }}>
           <input type="hidden" name="seasonPlayerId" value={seasonPlayerId} />
           <input type="hidden" name="rollId" value={openRoll?.id ?? ""} />
           <input type="hidden" name="outcome" value="passed" />
-          {modal === "pass" && (stopTarget !== null || bypass) && (
-            <PassPlan key={`${passDialog}-${openRoll?.id}-${stopTarget}-${bypass?.key}`}
-              target={stopTarget} bypass={bypass} pending={resolvePending} />
+          {accepted && (
+            <div className="space-y-2">
+              <Switch checked={confirmed} disabled={resolvePending} label={challenge.attest}
+                onChange={(checked) => setConfirmedRoll(checked ? openRoll.id : undefined)} />
+              {confirmed && <input type="hidden" name="difficultyConfirmed" value="1" />}
+              <p className="text-base leading-snug text-zinc-300">{challenge.evidence}</p>
+            </div>
+          )}
+          {modal === "pass" && (stopTarget !== null || bypass || fork) && (
+            <PassPlan key={`${passDialog}-${openRoll?.id}-${stopTarget}-${bypass?.key}-${fork?.start}`}
+              target={stopTarget} bypass={bypass} fork={fork} pending={resolvePending} />
           )}
           <label className="text-sm">
             <span className="font-mono text-xs uppercase tracking-widest text-dim">{d.passCommentLabel}</span>
@@ -619,7 +709,7 @@ export default function RollCard({
             <input name="rating" type="number" min={1} max={10} step={1} placeholder={d.ratingPlaceholder} className="mt-1" disabled={resolvePending} />
           </label>
           <div className="flex gap-2 pt-2">
-            <button type="submit" className="hud-btn hud-btn-primary inline-flex items-center gap-1.5" disabled={resolvePending}>
+            <button type="submit" className="hud-btn hud-btn-primary inline-flex items-center gap-1.5" disabled={resolvePending || (accepted && !confirmed)}>
               <CheckCircleIcon className="size-4" aria-hidden /> {d.submit}
             </button>
             <button type="button" className="hud-btn" onClick={() => setModal(null)} disabled={resolvePending}>

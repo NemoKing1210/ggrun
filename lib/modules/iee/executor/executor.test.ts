@@ -615,6 +615,27 @@ describe("movePlayer — out-of-turn moves (spec §7.3)", () => {
     return { ctx, ...mem, at };
   }
   const move = (who: MoveIntent["who"], to: MoveIntent["to"]): MoveIntent => ({ kind: "move", who, to, key: "swamp" });
+  const crossroads = { size: 40, loop: false, finishAt: 39, crossroads: true };
+
+  it("moves items along their lane and amplifies actual steps over a junction", async () => {
+    const { ctx, at } = moveSetup({ [ME]: 6, [RIVAL]: 7 }, { board: crossroads });
+    await movePlayer(ctx, { intent: move(ME, { by: 1 }), reveal: false });
+    expect((await at())[ME]).toEqual([9, "active"]);
+    await movePlayer(ctx, { intent: move(ME, { by: -1 }), factor: 2, reveal: false });
+    await movePlayer(ctx, { intent: move(RIVAL, { by: -1 }), factor: 2, reveal: false });
+    expect(await at()).toEqual({ [ME]: [5, "active"], [RIVAL]: [1, "active"] });
+  });
+
+  it("counts a pursuit along the route, but keeps exact player cells and swaps", async () => {
+    const { ctx, at } = moveSetup({ [ME]: 12, [RIVAL]: 6, [FAR]: 7 }, { board: crossroads });
+    await movePlayer(ctx, { intent: move(RIVAL, { halfwayTo: ME }), reveal: false });
+    expect((await at())[RIVAL]).toEqual([10, "active"]);
+    await movePlayer(ctx, { intent: move(ME, { player: FAR, at: "before" }), reveal: false });
+    expect((await at())[ME]).toEqual([2, "active"]);
+    await movePlayer(ctx, { intent: move(ME, { player: FAR, at: "cell" }), reveal: false });
+    await movePlayer(ctx, { intent: move(ME, { swapWith: RIVAL }), reveal: false });
+    expect(await at()).toMatchObject({ [ME]: [10, "active"], [RIVAL]: [7, "active"] });
+  });
 
   it("moves by a number of cells: the position only, journaled and fed", async () => {
     const { ctx, journal, at } = moveSetup({ [ME]: 10, [RIVAL]: 16 });

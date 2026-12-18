@@ -192,7 +192,8 @@ export function DashboardAdventure({ player, roster, userId, seasonId, seasonSlu
               {t.board.adventure.openBoard}<ArrowTopRightOnSquareIcon className="size-4 shrink-0" aria-hidden />
             </Link>}
           </div>
-          {!expanded && !loop && <MilestoneStrip milestones={milestones} position={position} />}
+          {!expanded && !loop && <MilestoneStrip milestones={milestones} position={position}
+            size={cellSettings?.size ?? cells.length} crossroads={rules?.crossroads} />}
           <div hidden={!expanded}>
             {journey && hasDice ? (
               <div key={journey.id} role="status" className="flex flex-wrap items-center gap-2 border border-b-0 border-amber/40 bg-raised px-3 py-2">

@@ -252,6 +252,7 @@ function gameRoll(overrides: Partial<GameRoll> = {}): GameRoll {
     status: "in_progress",
     hoursSpent: null,
     difficultyLevel: null,
+    maxDifficultyAcceptedAt: null,
     notes: null,
     rating: null,
     postponedUntilSeq: null,
@@ -367,6 +368,18 @@ describe("reports competing with the turn claim", () => {
 });
 
 describe("applyResolvedTurn — movement and cell composition", () => {
+  it("passes the played crossroads to items and publishes the selected edge as one step", async () => {
+    boardWith(cell(7, "normal"), cell(39, "finish"));
+    const result = await applyResolvedTurn({
+      sp: seasonPlayer({ position: 2 }), roll: gameRoll(), outcome: "passed", notes: null, rating: null,
+      bypass: "fork:2", config: config({ board: { ...DEFAULT_SEASON_CONFIG.board, size: 40, loop: false, crossroads: true } }),
+    });
+    expect(result.journey?.segments).toEqual([{ kind: "walk", from: 2, to: 7, steps: 1 }]);
+    expect(context.executionContext).toHaveBeenCalledWith(expect.objectContaining({
+      board: { size: 40, loop: false, crossroads: true, finishAt: 39 },
+    }));
+  });
+
   it("moves a passed player forward and records the move, the clock and the feed", async () => {
     boardWith(cell(4, "normal"));
     dbFake.selectResults.push([{ title: "Hades" }]);
@@ -424,6 +437,19 @@ describe("applyResolvedTurn — movement and cell composition", () => {
       payload: expect.objectContaining({ title: "Hades", dice: [1], notes: "nice", rating: 9 }),
     });
     expect(feedOfType("moved")).toMatchObject({ payload: { from: 3, to: 4, dice: [1], cellType: "normal" } });
+  });
+
+  it.each([["passed", 9], ["dropped", 1]] as const)("applies the stake once to a %s game without changing the dice", async (outcome, to) => {
+    boardWith(cell(to, "normal"));
+    const turn = await applyResolvedTurn({
+      sp: seasonPlayer({ position: 5 }),
+      roll: gameRoll({ maxDifficultyAcceptedAt: new Date(1) }),
+      outcome, notes: "report", rating: null,
+      config: config({ dice: { sides: 6, passDiceCount: 1, dropDiceCount: 1, dropStreakMultiplier: false } }),
+    });
+    expect(turn).toMatchObject({ diceResults: [1], fromPosition: 5, toPosition: to });
+    expect(feedOfType(outcome === "passed" ? "game_passed" : "game_dropped"))
+      .toMatchObject({ payload: { maxDifficulty: true, dice: [1] } });
   });
 
   it("promotes a freshly rolled roll before applying the outcome", async () => {

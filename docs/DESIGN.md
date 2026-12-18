@@ -64,6 +64,11 @@ carrying no information outranked the sentence carrying all of it.
 
 `components/ui/PageContainer.tsx` is the single source of truth for page content width. The public shell (`app/(public)/layout.tsx`) centers **one** fixed-width container (`max-w-6xl`) that holds both the breadcrumbs row and `<main>` — their edges always align and the vertical rhythm between them is defined exactly once. Every page renders its content through `PageContainer`, which spans the full width of that shared container; pages never write their own `mx-auto max-w-*` wrapper and never narrow their content below the breadcrumb row.
 
+The public **Map** view and expedition preview use the same shell in a
+viewport layout. Keep the site navigation and give the remaining space to
+the field, including its toolbar and biome navigation. Other views, empty
+states and HQ retain the normal document layout.
+
 ### The Cut
 
 ```
@@ -467,7 +472,17 @@ to avoid spoilers. Put the audience next to the editor in the owner's
 history. Label general chat actions clearly, preserve unsent text and
 require an explicit send. Drafts may include the title only as game data.
 
-Place challenges returned for revision first in HQ. Show the judge's note
+Offer the optional maximum difficulty challenge on the current game before
+its first report. Show the extra movement for both outcomes and explain the
+reroll restriction before commitment. Keep both stakes visible on the report
+and require an explicit confirmation for a successful run.
+
+Keep the event wheel separate from the current game. Its HQ card shows the
+unlock condition or current state. The dialog lists remaining tasks, the
+reward and the proof requirement before a spin. Reveal the server-selected
+task immediately for reduced motion and provide a shortcut to its answer.
+
+Place tasks returned for revision first in HQ. Show the judge's note
 on the card and next to the editable previous answer. Keep the final reject
 action separate from the request for changes in the moderation queue.
 
@@ -522,18 +537,46 @@ approved challenges and personal beacon credit on the owner's view.
 
 ### Board
 
-The public board has four tabs. **Map** opens the whole field by default.
+The three public board routes use the dedicated `app/(field)` layout.
+They fill the viewport without the shared site header, breadcrumbs or footer.
+Keep navigation and view switching in the top-left menu, including links
+to the selected season's feed, rules and standings. The top-right avatar
+opens the player's status, position, balance, current game, effects and
+inventory. Share the inventory model with HQ. Guests get a sign-in link.
+Selecting a lone inspectable rival opens their inventory directly. At a
+shared stop let players choose whose inventory to open. Respect visibility
+rules and check access on the server for every inspection.
+
+**Map** opens the whole field by default.
 **Sectors** shows one illustrated stretch at a time. **Grid** and **Line**
 provide compact views. Keep the active button amber and remember the
 choice in the browser.
 
 #### Map and route planning
 
-HQ and Map use the same `RouteField`. Lay out one continuous numbered
-route in alternating rows over a subdued topographic background. Fit the
-columns to the available width at each of three scales. Scroll vertically
-inside the field. Left and right keys follow cell order, while up and down
-move between rows. Show biome names and cell ranges below the field.
+HQ and Map share `RouteField`. Arrange the Grand expedition preset as a
+2 × 2 map of four illustrated biomes. Use quiet terrain, with pixel art in
+clearings between the roads. Keep numbers centred on high-contrast markers.
+Gains have a green upper point and penalties have a red lower point.
+Show signed changes on hover, focus and close zoom. Keep exact effects
+in the accessible name and cell dialog at every scale. Put biome navigation
+below the field. Keep the cell number visible beside each runner.
+
+The public overview must fit every stop in both dimensions without
+scrolling. Use the actual space left by the controls, including when a goal
+is pinned. In portrait transpose the four biome panels and roads, keeping
+the artwork and numbers upright. Draw pixel art with sharp edges. A biome
+button zooms into its whole quadrant. Keep the roster, stats, milestones
+and expedition progress accessible in dialogs from the toolbar. HQ keeps
+these details inline.
+
+Let players drag the map, zoom between three scales and jump to a biome
+by name and cell range. The wheel targets the area under the pointer.
+Keep a direct way back to the full overview at both detail levels.
+Keep small, crisp details in clearings and along the coasts. Thin out
+decorations where they compete with the road or a marker. Left and right keys follow cell numbers. Up and
+down move to a nearby stop in that direction. Keep `/board/expedition`
+an independent interactive preview with a local starting point.
 
 Following a runner centres their token and shows their cell and current
 public game. Provide a shortcut back to the viewer. Keep the cell number,
@@ -547,11 +590,16 @@ only on loop boards. Use dashed violet links for teleports. Call out
 penalties and backward teleports along the way. Only landing on a cell
 triggers its rule.
 
-Draw an available bypass as a solid sky-blue branch, with a matching text
+Draw a solid main road and a dashed shortcut from split to merge. Highlight the selected road and
+recalculate the dice preview, risks and distance along its actual steps.
+Mark goals on the other road as off route. From cell 2 the merge at 9 is
+five steps along the main road or three along the risky shortcut. Players
+compare roads on the map and confirm their choice in HQ.
+
+Draw an available bypass as a curved sky-blue branch, with a matching text
 hint above the map. Label both cells by type, position and base dice total.
 Repeat the trade in the pass dialog. Begin each report on the main path
-and allow only one of a bypass or a tactical stop. The map follows the
-selected runner. Only the player's own pass form can commit a choice.
+and allow only one of a bypass or a tactical stop.
 
 Give each expedition site a cell number and a keyboard-accessible map
 marker. Pair a muted scene with its discovery condition, an amber active
@@ -591,7 +639,7 @@ Hosts select the setting and route when creating a season and can revisit them i
 
 #### Confirmed movement
 
-Map and Sectors share `useRoutePlayback`. Only a committed journey moves a token. Walks follow the numbered stops, including reverse movement and loops. A teleport or push can change position immediately. An interrupted move, protected landing and private prize take their feedback from the server. Reduced motion and the skip control show the result immediately. [Implementation plan and art direction](./ADVENTURE_MAP_PLAN.md)
+Map and Sectors share `useRoutePlayback`. Only a committed journey moves a token. Walks follow the stops actually visited, including branches, reverse movement and loops. A teleport or push can change position immediately. An interrupted move, protected landing and private prize take their feedback from the server. Reduced motion and the skip control show the result immediately. [Implementation plan and art direction](./ADVENTURE_MAP_PLAN.md)
 
 ### Stat
 

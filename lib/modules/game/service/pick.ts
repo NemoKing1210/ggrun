@@ -177,8 +177,11 @@ export async function endGameInFlight(
   config: SeasonConfig,
   rollId: string,
   postponedUntilSeq: number | null,
+  technical = false,
 ): Promise<boolean> {
-  if (!(await endRollInFlight(tx, rollId, postponedUntilSeq))) return false;
+  const ended = technical ? await endRollInFlight(tx, rollId, postponedUntilSeq, true)
+    : await endRollInFlight(tx, rollId, postponedUntilSeq);
+  if (!ended) return false;
   const registry = config.iee.enabled ? await getSeasonRegistry(sp.seasonId) : null;
   if (registry && givesConditions(registry)) {
     const exec = await executionContext({ tx, seasonId: sp.seasonId, config: config.iee, registry, actorPlayerId: sp.id });

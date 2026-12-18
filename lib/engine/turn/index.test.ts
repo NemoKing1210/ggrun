@@ -382,6 +382,136 @@ describe("playTurn — the reaction window, step 4 (wave B, spec §7.4)", () => 
 
 const STOP_CONFIG: SeasonConfig = { ...CONFIG, iee: { ...CONFIG.iee, enabled: true, tacticalStops: true } };
 
+describe("playTurn — crossroads", () => {
+  const config: SeasonConfig = {
+    ...STOP_CONFIG,
+    board: { ...CONFIG.board, crossroads: true, bypasses: true },
+    dice: { ...CONFIG.dice, dropDiceCount: 1 },
+  };
+  const cellAt = board({
+    3: { cellType: "bonus", config: { amount: 4 } },
+    4: { cellType: "penalty", config: { amount: 3 } },
+    7: { cellType: "penalty", config: { amount: 2 } },
+    8: { cellType: "event", config: {} },
+  });
+  const main = { config, position: 0, cellAt };
+  const shortcut = { ...main, bypass: "fork:2" };
+  const dropped = { rollSeq: 5, outcome: "dropped" } as const;
+
+  it("only enters a lane after crossing the fork and resolves its actual landing", () => {
+    const roll = (face: number, bypass?: string) => play({ ...main, bypass, diceRng: showing(face) });
+    expect(roll(2, "fork:2")).toEqual(roll(2));
+    expect(roll(3)).toMatchObject({ movedTo: 3, wheel: "positive", finalBalance: 9 });
+    expect(roll(3, "fork:2")).toMatchObject({ movedTo: 7, wheel: "negative", finalBalance: 3, bypassed: false });
+    expect(roll(3, "3:4")).toEqual(roll(3));
+    expect(roll(3, "fork:17")).toEqual(roll(3));
+    expect(roll(4, "fork:2").landed?.cellType).toBe("event");
+    expect(roll(6, "fork:2").segments).toEqual([
+      { kind: "walk", from: 0, to: 2, steps: 2 },
+      { kind: "walk", from: 2, to: 7, steps: 1 },
+      { kind: "walk", from: 7, to: 10, steps: 3 },
+    ]);
+  });
+
+  it("stays on the current lane and walks back along it on a drop", () => {
+    expect(play({ ...main, position: 5, diceRng: showing(2) }).segments).toEqual([
+      { kind: "walk", from: 5, to: 6, steps: 1 },
+      { kind: "walk", from: 6, to: 9, steps: 1 },
+    ]);
+    expect(play({ ...main, position: 7, diceRng: showing(2) }).movedTo).toBe(9);
+    expect(play({ ...main, position: 8, turn: dropped, diceRng: showing(3) }).segments).toEqual([
+      { kind: "walk", from: 8, to: 7, steps: -1 },
+      { kind: "walk", from: 7, to: 2, steps: -1 },
+      { kind: "walk", from: 2, to: 1, steps: -1 },
+    ]);
+    expect(play({ ...main, position: 9, turn: dropped, diceRng: showing(1) }).movedTo).toBe(6);
+  });
+
+  it("uses the corrected roll and actual board positions for hooks, even when direction changes", () => {
+    const s = statuses({ afterMovement: { stepsDelta: 1 } });
+    const result = play({
+      ...shortcut, hooks: s.hooks,
+      react: () => ({ reroll: false, bestOfTwo: false, rerollValues: [], resultDelta: -1, resultCap: null }),
+    });
+    expect(result).toMatchObject({ result: 3, movedTo: 8 });
+    expect(s.calls.find((c) => c.hook === "afterMovement")?.turn.toPosition).toBe(7);
+    expect(s.calls.find((c) => c.hook === "beforeCellEffect")?.turn.toPosition).toBe(8);
+    const reverse = statuses({ afterDice: { reverseLowerHalf: true } });
+    expect(play({ ...shortcut, hooks: reverse.hooks, turn: dropped })).toMatchObject({ direction: "forward", movedTo: 4 });
+    expect(play({ ...shortcut, hooks: reverse.hooks, position: 7, diceRng: showing(1) })).toMatchObject({ direction: "back", movedTo: 2 });
+  });
+
+  it("spends a tactical stop only when the chosen course would actually pass the target", () => {
+    const move = { ...main, position: 5, diceRng: showing(3) };
+    expect(play({ ...move, stopAt: 7 })).toMatchObject({ movedTo: 10, stoppedByChoice: false });
+    expect(play({ ...move, stopAt: 9 })).toMatchObject({ movedTo: 9, stoppedByChoice: true });
+    expect(play({ ...move, stopAt: 10 })).toMatchObject({ movedTo: 10, stoppedByChoice: false });
+    expect(play({ ...move, position: 7, stopAt: 8 })).toMatchObject({ movedTo: 8, stoppedByChoice: true });
+    expect(play({ ...shortcut, stopAt: 3 })).toMatchObject({ movedTo: 3, stoppedByChoice: true });
+  });
+
+  it("shortens an overshooting roll from the actual route edge in either direction", () => {
+    const forward = statuses({ afterMovement: { stepsDelta: -1 } });
+    const backward = statuses({ afterMovement: { stepsDelta: 1 } });
+    const extended = { ...config, board: { ...config.board, size: 41 } };
+    expect(play({ ...main, config: extended, position: 36, hooks: forward.hooks }).movedTo).toBe(39);
+    expect(forward.calls.find((c) => c.hook === "afterMovement")?.turn.toPosition).toBe(40);
+    expect(play({ ...main, position: 7, turn: dropped, hooks: backward.hooks }).movedTo).toBe(1);
+    expect(backward.calls.find((c) => c.hook === "afterMovement")?.turn.toPosition).toBe(0);
+  });
+
+  it("resolves numeric pushes along the lane and absolute teleports directly", () => {
+    const move = { ...main, position: 5, diceRng: showing(1) };
+    const effect = (cfg: Record<string, unknown>) => board({ 6: { cellType: "custom", config: cfg } });
+    expect(play({ ...move, cellAt: effect({ effectKey: "bonus", steps: 1 }) })).toMatchObject({ movedTo: 6, finalPosition: 9 });
+    expect(play({ ...move, cellAt: effect({ effectKey: "teleport", target: 7 }) })).toMatchObject({ movedTo: 6, finalPosition: 7 });
+    expect(play({ ...shortcut, diceRng: showing(3), cellAt: board({ 7: { cellType: "penalty", config: { steps: 1 } } }) }))
+      .toMatchObject({ movedTo: 7, finalPosition: 2 });
+  });
+
+  it("does not enter any intermediate cell on cancellation or an explicit destination", () => {
+    const input = { ...shortcut, objectAt: () => { throw new Error("unexpected walk"); } };
+    expect(play({ ...input, hooks: statuses({ afterMovement: { cancelMove: true } }).hooks }))
+      .toMatchObject({ movedTo: 0, landed: null, segments: [] });
+    expect(play({ ...input, hooks: statuses({ afterMovement: { forcedPosition: 3 } }).hooks }))
+      .toMatchObject({ movedTo: 3, wheel: "positive", segments: [{ kind: "relocate", from: 0, to: 3, steps: 0 }] });
+  });
+
+  it("lets a spring extend the same lane through a second junction and checks only visited objects", () => {
+    const visited: number[] = [];
+    const result = play({
+      ...shortcut, diceRng: showing(1),
+      objectAt: (position) => {
+        visited.push(position);
+        if (position === 1) return {
+          instanceId: "spring",
+          enter: (turn) => {
+            expect(turn.toPosition).toBe(1);
+            return { stop: false, push: 0, spin: null, extend: 100_000 };
+          },
+        };
+        return null;
+      },
+    });
+    expect(visited.slice(0, 6)).toEqual([1, 2, 7, 8, 9, 10]);
+    expect(visited.filter((p) => p > 17 && p <= 24)).toEqual([18, 19, 20, 21, 24]);
+    expect(result.segments.reduce((count, s) => count + s.steps, 0)).toBe(visited.length);
+    expect(result.finalPosition).toBe(39);
+  });
+
+  it("honours a trap on the chosen lane before landing, including a push back across the junction", () => {
+    const turn = play({
+      ...shortcut,
+      objectAt: (n) => (n === 3 || n === 7)
+        ? { instanceId: String(n), enter: () => ({ stop: true, extend: 0, push: -1, spin: "negative" }) }
+        : null,
+    });
+    expect(turn.objects.map((o) => o.position)).toEqual([7]);
+    expect(turn).toMatchObject({ movedTo: 2, landed: null, wheel: "negative" });
+    expect(turn.segments.at(-1)).toEqual({ kind: "push", from: 7, to: 2, steps: 0 });
+  });
+});
+
 function planned(over: Partial<PlayTurnInput> = {}) {
   return play({ config: STOP_CONFIG, stopAt: 12, ...over });
 }

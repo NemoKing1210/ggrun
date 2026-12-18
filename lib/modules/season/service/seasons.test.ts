@@ -696,6 +696,25 @@ describe("updateSeasonSettings", () => {
     expect(catalog.saveSeasonCatalog).toHaveBeenCalledWith(dbFake.db, SEASON_ID, [], { requiredSlugs: ["genre_pick"] });
   });
 
+  it.each(["active", "paused", "finished"])("locks the numbered fork layout of a %s season", async (status) => {
+    const board = { size: 120, crossroads: true };
+    for (const edit of [{ size: 60 }, { loop: true }, { crossroads: false }]) {
+      dbFake.selectResults.push([{ status, config: { board } }]);
+      await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: { board: { ...board, ...edit } } }))
+        .rejects.toMatchObject({ code: "adminForksLocked" });
+    }
+    dbFake.selectResults.push([{ status, config: {} }]);
+    await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: { board } })).rejects.toMatchObject({ code: "adminForksLocked" });
+    expect(dbFake.updates).toEqual([]);
+  });
+
+  it.each([{ loop: true }, { size: 10 }, { bypasses: true }])("refuses incompatible fork settings in drafts %o", async (edit) => {
+    dbFake.selectResults.push([{ status: "draft", config: {} }]);
+    await expect(updateSeasonSettings({ seasonId: SEASON_ID, config: { board: { crossroads: true, ...edit } } }))
+      .rejects.toMatchObject({ code: "adminForksLocked" });
+    expect(dbFake.updates).toEqual([]);
+  });
+
   it.each(["active", "paused", "finished"])("keeps team goals and their positions stable in a %s season", async (status) => {
     const config = { iee: { enabled: true, expedition: { bridge: "plan", target: 2 } } };
     for (const edit of [{ board: { size: 12 } }, { iee: {} }, { iee: { expedition: { bridge: "plan", target: 1 } } }]) {

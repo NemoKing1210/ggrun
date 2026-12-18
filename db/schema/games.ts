@@ -47,6 +47,8 @@ export const gameRolls = pgTable(
     status: rollStatusEnum("status").notNull().default("rolled"),
     hoursSpent: numeric("hours_spent"),
     difficultyLevel: integer("difficulty_level"),
+    /** A voluntary commitment made before reporting this particular game. */
+    maxDifficultyAcceptedAt: timestamp("max_difficulty_accepted_at", { withTimezone: true }),
     notes: text("notes"),
     /** Player rating 1-10 when the roll is marked as passed. */
     rating: integer("rating"),

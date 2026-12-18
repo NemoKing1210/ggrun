@@ -1,22 +1,26 @@
+import { DIFFICULTY_STEPS } from "@/lib/engine/board/difficulty-challenge";
 import { applyCellEffect } from "@/lib/engine/board/cell-effects";
 import { normalizePosition } from "@/lib/engine/board/movement";
 import { canStopAt } from "@/lib/engine/board/tactical-stops";
 import { findBypass, type Bypass } from "@/lib/engine/board/bypass";
+import { forkKey, forkWalk, landingDestination, nextFork, type Fork } from "@/lib/engine/board/forks";
 import type { SeasonConfig } from "@/lib/engine/types";
 import { cellRule, type CellGuideSettings, type InspectableCell } from "../cell-guide";
 
 /** Only the public movement settings needed by the field cross the server boundary. */
 export type PassRules = Pick<SeasonConfig["dice"], "passDiceCount" | "sides">
   & Pick<SeasonConfig["points"], "bonusAddsToRollOnPass">
-  & { stopAvailable?: boolean; bypasses?: boolean };
+  & { maxDifficulty?: boolean; stopAvailable?: boolean; bypasses?: boolean; crossroads?: boolean };
 
-export function passRules({ dice, points, board }: SeasonConfig, stopAvailable = false): PassRules {
+export function passRules({ dice, points, board }: SeasonConfig, stopAvailable = false, maxDifficulty = false): PassRules {
   return {
     passDiceCount: dice.passDiceCount,
     sides: dice.sides,
     bonusAddsToRollOnPass: points.bonusAddsToRollOnPass,
+    ...(maxDifficulty ? { maxDifficulty: true } : {}),
     ...(stopAvailable ? { stopAvailable } : {}),
-    ...(board.bypasses && !board.loop ? { bypasses: true } : {}),
+    ...(board.crossroads && !board.loop ? { crossroads: true } : {}),
+    ...(board.bypasses && !board.crossroads && !board.loop ? { bypasses: true } : {}),
   };
 }
 
@@ -27,11 +31,14 @@ interface RouteInput {
   target?: number | null;
   rules?: PassRules;
   balancePoints?: number;
+  /** Preview the short lane at this junction. A new origin can invalidate it. */
+  choice?: string;
 }
 
 export interface RoutePlan {
-  /** Forward distance along numbered cells. A target behind a runner on a straight board has no forward path. */
+  /** Steps on the selected path. A target behind the runner or on the other lane has no forward path. */
   distance: number | null;
+  offRoute?: boolean;
   /** Ordered positions after the origin up to and including the target. */
   path: number[];
   /** Penalties and backward portals along the path. Only landing on one activates its rule. */
@@ -45,7 +52,18 @@ export interface RoutePlan {
   /** Only throws that would actually spend a stop, with the marked cell's effect applied. */
   stop?: { sums: number[]; end: number };
   bypass?: Bypass;
+  fork?: Fork;
   bonus: number;
+}
+
+function diceRange(rules?: PassRules) {
+  if (!rules) return;
+  const { passDiceCount: count, sides } = rules;
+  const max = count * sides;
+  // The wizard allows up to 5d20. Avoid blocking the UI on unbounded legacy settings.
+  if (!Number.isInteger(count) || count < 0 || !Number.isInteger(sides) || sides < 2 ||
+      !Number.isSafeInteger(max) || max - count > 10_000) return;
+  return { count, max };
 }
 
 /**
@@ -53,7 +71,7 @@ export interface RoutePlan {
  * behind the player after a teleport. Enumerate totals without rolling dice.
  * The server still resolves player effects, reactions and objects on the path.
  */
-export function planRoute({ cells, settings, origin, target, rules, balancePoints = 0 }: RouteInput): RoutePlan {
+export function planRoute({ cells, settings, origin, target, rules, balancePoints = 0, choice }: RouteInput): RoutePlan {
   const { size, loop } = settings;
   const landings = new Map<number, number[]>();
   const via = new Map<number, number>();
@@ -62,11 +80,29 @@ export function planRoute({ cells, settings, origin, target, rules, balancePoint
   if (!Number.isSafeInteger(size) || !valid(origin) || cells.length === 0) return plan;
 
   const byPosition = new Map(cells.map((cell) => [cell.position, cell]));
+  const board = { size, loop, crossroads: rules?.crossroads && !loop };
+  const dice = diceRange(rules);
+  if (dice && rules) {
+    plan.bonus = rules.bonusAddsToRollOnPass && balancePoints > 0 ? balancePoints : 0;
+    if (rules.maxDifficulty) plan.bonus += DIFFICULTY_STEPS;
+    if (board.crossroads) plan.fork = nextFork(board, origin, dice.max + plan.bonus);
+    else if (rules.bypasses) {
+      plan.bypass = findBypass({ size, loop, bypasses: true }, rules, origin, balancePoints, (n) => byPosition.get(n));
+    }
+  }
+  const selected = plan.fork && forkKey(plan.fork) === choice ? choice : undefined;
+  const route = board.crossroads ? forkWalk(board, origin, size, selected) : undefined;
   if (target != null && valid(target) && (loop || target >= origin)) {
-    plan.distance = normalizePosition(target - origin, settings);
-    for (let step = 1; step <= plan.distance; step++) {
-      const position = normalizePosition(origin + step, settings);
-      plan.path.push(position);
+    if (route) {
+      const end = route.indexOf(target);
+      if (end < 0 && target !== origin) plan.offRoute = true;
+      else plan.path = route.slice(0, end + 1);
+    } else {
+      const distance = normalizePosition(target - origin, settings);
+      for (let step = 1; step <= distance; step++) plan.path.push(normalizePosition(origin + step, settings));
+    }
+    if (!plan.offRoute) plan.distance = plan.path.length;
+    for (const position of plan.path) {
       const cell = byPosition.get(position);
       if (!cell) continue;
       const { key, target: portal } = cellRule(cell);
@@ -77,28 +113,22 @@ export function planRoute({ cells, settings, origin, target, rules, balancePoint
     }
   }
 
-  if (!rules) return plan;
-  const { passDiceCount: count, sides, bonusAddsToRollOnPass } = rules;
-  const max = count * sides;
-  // The wizard allows up to 5d20. Avoid blocking the UI on unbounded legacy settings.
-  if (!Number.isInteger(count) || count < 0 || !Number.isInteger(sides) || sides < 2 ||
-      !Number.isSafeInteger(max) || max - count > 10_000) return plan;
+  if (!dice || !rules) return plan;
 
-  plan.bonus = bonusAddsToRollOnPass && balancePoints > 0 ? balancePoints : 0;
-  if (rules.bypasses) {
-    plan.bypass = findBypass({ size, loop, bypasses: true }, rules, origin, balancePoints, (n) => byPosition.get(n));
-  }
   function landing(position: number) {
     const cell = byPosition.get(position);
+    if (!cell) return position;
     // The engine applies only the first landing, even if it sends us onto another special cell.
-    return cell
-      ? normalizePosition(applyCellEffect({
-          ...cell, config: (cell.config ?? {}) as Record<string, unknown>,
-        }, position, 0).position, settings)
-      : position;
+    const config = (cell.config ?? {}) as Record<string, unknown>;
+    const effect = applyCellEffect({ ...cell, config }, position, 0);
+    const key = typeof config.effectKey === "string" ? config.effectKey : cell.cellType;
+    return landingDestination(board, position, effect.position, key);
   }
-  for (let total = count; total <= max; total++) {
-    const position = normalizePosition(origin + total + plan.bonus, settings);
+  for (let total = dice.count; total <= dice.max; total++) {
+    const steps = total + plan.bonus;
+    const position = route
+      ? route[Math.min(steps, route.length) - 1] ?? origin
+      : normalizePosition(origin + steps, settings);
     via.set(total, position);
     const end = landing(position);
     const totals = landings.get(end);
@@ -106,7 +136,7 @@ export function planRoute({ cells, settings, origin, target, rules, balancePoint
     else landings.set(end, [total]);
   }
   if (target != null) plan.sums = landings.get(target) ?? [];
-  if (rules.stopAvailable && !loop && canStopAt(target, origin, size - 1)) {
+  if (rules.stopAvailable && !selected && !plan.offRoute && !loop && canStopAt(target, origin, size - 1)) {
     const marker = byPosition.get(target);
     const sums = [...via].filter(([, position]) => position > target).map(([total]) => total);
     if (marker && marker.cellType !== "finish" && sums.length) plan.stop = { sums, end: landing(target) };

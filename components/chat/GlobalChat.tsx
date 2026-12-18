@@ -629,7 +629,7 @@ export function GlobalChat({ isAuthenticated = false, currentUserId = null }: { 
   return (
     <>
       {/* Floating button — HUD tactical, animated amber breathing */}
-      <div className="group/btn fixed bottom-5 right-5 z-40 flex items-center">
+      <div className="chat-launcher group/btn fixed bottom-5 right-5 z-40 flex items-center">
         {/* hover label (desktop) */}
         <span
           className={[

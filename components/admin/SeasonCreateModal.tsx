@@ -4,6 +4,7 @@ import { startTransition, useActionState, useCallback, useEffect, useState } fro
 import { PlusIcon, RocketLaunchIcon, XMarkIcon } from "@heroicons/react/24/outline";
 
 import { createSeasonAction } from "@/lib/modules/season/actions/seasons";
+import { LONG_RUN_PRESET } from "@/lib/modules/season/long-run";
 import { SHORT_RUN_PRESET } from "@/lib/modules/season/short-run";
 import { useI18n } from "@/lib/i18n/client";
 import { Modal } from "@/components/ui/Modal";
@@ -20,6 +21,7 @@ import { DEFAULT_SEASON_CONFIG } from "@/lib/engine/config/defaults";
 import { resolveBoardTheme } from "@/lib/engine/config/board-theme";
 
 type SeasonOption = { id: string; title: string; slug: string; cells?: number; route?: BoardRoute; visualTheme?: BoardVisualTheme };
+type RunPreset = "long" | "standard" | "short";
 
 /**
  * "New season" flow in a HUD modal: title + auto-transliterated slug live,
@@ -53,13 +55,18 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
   const { t } = useI18n();
   const [state, formAction, pending] = useActionState(createSeasonAction, {});
   const [cloneId, setCloneId] = useState("");
-  const [shortRun, setShortRun] = useState(false);
+  const [preset, setPreset] = useState<RunPreset>("long");
   const [shortRunBypasses, setShortRunBypasses] = useState(false);
   const [routeEdit, setRouteEdit] = useState<BoardRoute>();
   const [themeEdit, setThemeEdit] = useState<BoardVisualTheme>();
   const source = seasons.find((season) => season.id === cloneId);
+  const copy = t.admin.createSeason;
+  const longRun = !source && preset === "long";
+  const shortRun = !source && preset === "short";
   const route = routeEdit ?? (source ? source.route : routeFromTemplate("trail"));
-  const visualTheme = themeEdit ?? source?.visualTheme ?? "auto";
+  const visualTheme = themeEdit ?? source?.visualTheme ?? (longRun ? LONG_RUN_PRESET.board.visualTheme : "auto");
+  const boardSize = source?.cells ?? (longRun ? LONG_RUN_PRESET.board.size :
+    shortRun ? SHORT_RUN_PRESET.board.size : DEFAULT_SEASON_CONFIG.board.size);
   useActionToast(state);
   useEffect(() => {
     if (!state.ok) return;
@@ -101,7 +108,7 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
           <Field label={t.admin.createSeason.cloneLabel} className="sm:col-span-2">
             <Select name="cloneFrom" value={cloneId} onChange={(event) => {
               setCloneId(event.target.value);
-              setShortRun(false);
+              setPreset("long");
               setShortRunBypasses(false);
               setRouteEdit(undefined);
               setThemeEdit(undefined);
@@ -116,15 +123,22 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
           </Field>
         </div>
         {!cloneId && (
-          <Switch
-            checked={shortRun}
-            onChange={(on) => {
-              setShortRun(on);
-              if (!on) setShortRunBypasses(false);
-            }}
-            label={t.admin.createSeason.shortRun}
-            description={t.admin.createSeason.shortRunHint}
-          />
+          <div className="space-y-2">
+            <Field label={copy.preset}>
+              <Select value={preset} aria-label={copy.preset} onChange={(event) => {
+                setPreset(event.target.value as RunPreset);
+                setShortRunBypasses(false);
+              }}>
+                <option value="long">{copy.longRun}</option>
+                <option value="standard">{copy.standardRun}</option>
+                <option value="short">{copy.shortRun}</option>
+              </Select>
+            </Field>
+            <p className="text-sm leading-snug text-zinc-300" aria-live="polite">
+              {longRun ? copy.longRunHint : shortRun ? copy.shortRunHint : copy.standardRunHint}
+            </p>
+            {longRun && <input type="hidden" name="longRun" value="1" />}
+          </div>
         )}
         {!cloneId && shortRun && (
           <div className="border-l-2 border-amber/50 pl-4">
@@ -139,7 +153,7 @@ function CreateSeasonForm({ seasons, close }: { seasons: SeasonOption[]; close: 
           </div>
         )}
         <BoardRouteEditor route={route} visualTheme={visualTheme} automaticTheme={resolveBoardTheme(DEFAULT_SEASON_CONFIG)}
-          boardSize={source?.cells ?? (shortRun ? SHORT_RUN_PRESET.board.size : DEFAULT_SEASON_CONFIG.board.size)}
+          boardSize={boardSize}
           onRouteChange={setRouteEdit} onThemeChange={setThemeEdit} />
         {(!source || routeEdit) && route && <input type="hidden" name="board_route" value={JSON.stringify(route)} />}
         {(!source || themeEdit) && <input type="hidden" name="board_visualTheme" value={visualTheme} />}

@@ -36,7 +36,7 @@ export const notifications = {
     completionRequested: "Результат надіслано на перевірку",
     completionApproved: "Результат прийнято",
     completionRejected: "Результат відхилено",
-    challengeRevision: "Уточни відповідь у випробуванні «{challenge}»",
+    challengeRevision: "Уточни відповідь на завдання «{challenge}»",
     adminBroadcast: "Повідомлення з консолі",
     decisionOpened: "На тебе чекає вибір — {season}",
   },
@@ -63,7 +63,7 @@ export const notifications = {
   actions: {
     openDashboard: "Дашборд",
     openModeration: "Розглянути запити",
-    openChallenges: "Відкрити випробування",
+    openChallenges: "Відкрити завдання",
     viewSeason: "Сезон",
     browseSeasons: "Сезони",
     openInbox: "Відкрити",

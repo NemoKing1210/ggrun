@@ -41,6 +41,14 @@ function configOf(fd: FormData): Config {
 }
 
 describe("parseSeasonSettingsForm", () => {
+  it("retains branching courses without opting a legacy board in", () => {
+    expect(configOf(structured({ board_size: "120", board_crossroads: "true" })).board).toMatchObject({
+      size: 120, crossroads: true, loop: false,
+    });
+    expect(configOf(structured({ board_crossroads: "false" })).board).not.toHaveProperty("crossroads");
+    expect(configOf(structured()).board).not.toHaveProperty("crossroads");
+  });
+
   it("keeps technical replacements separate from ordinary rerolls and preserves bypasses with the map", () => {
     const cfg = configOf(structured({
       rerolls_allowed: "false",

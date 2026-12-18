@@ -1,17 +1,15 @@
+import { BoardBar } from "@/components/board/BoardBar";
 import { notFound } from "next/navigation";
-
-import { BackLink } from "@/components/ui/BackLink";
 
 import { CELL_THEME } from "@/components/board/cell-theme";
 import { BoardView } from "@/components/board/board-view";
-import { getBoardScreen } from "@/components/board/get-board-screen";
+import { getBoardScreen, getBoardViewer } from "@/components/board/get-board-screen";
 import { BoardLiveRefresh } from "@/components/board/board-live-refresh";
 import { LiveBadge } from "@/components/realtime/season-live";
 import { SeasonTabs } from "@/components/seasons/SeasonTabs";
 import { PageContainer } from "@/components/ui/PageContainer";
-import { EmptyState, PageHeader } from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status";
-import { format } from "@/lib/i18n/format";
 import { getT } from "@/lib/i18n/server";
 import { getSeasonBySlug } from "@/lib/modules/season/repository/seasons";
 
@@ -32,62 +30,33 @@ export default async function SeasonBoardPage({ params, searchParams }: {
   const season = await getSeasonBySlug(slug);
   if (!season) notFound();
 
-  const kicker = format(t.core.common.seasonKicker, { season: season.title });
-
   const screen = await getBoardScreen(season, (await searchParams).cell);
   if (screen.state !== "ready") {
     return (
-      <PageContainer>
-        <BackLink href="/seasons" label={t.seasons.detail.backToArchive} />
-        <PageHeader
-          kicker={kicker}
-          title={t.board.pageTitle}
-          right={
-            <StatusBadge
-              kind="season"
-              status={season.status}
-              label={t.core.seasonStatuses[season.status]}
-            />
-          }
-        />
-        <SeasonTabs slug={season.slug} t={t} />
-        <div className="mt-6">
+      <>
+        <BoardBar title={season.title} seasonSlug={season.slug} character={{ viewer: await getBoardViewer() }} />
+        <PageContainer>
           <EmptyState>{screen.state === "no-board" ? t.board.emptyNoBoard : t.board.emptyNoCells}</EmptyState>
-        </div>
-      </PageContainer>
+        </PageContainer>
+      </>
     );
   }
 
   return (
-    <PageContainer>
-      <PageHeader
-        kicker={kicker}
-        title={t.board.pageTitle}
-        right={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            <LiveBadge
-              seasonId={season.id}
-              labels={{
-                online: t.feed.live,
-                offline: t.feed.offline,
-                syncing: t.feed.updating,
-                watching: t.feed.watching,
-              }}
-            />
-            <StatusBadge
-              kind="season"
-              status={season.status}
-              label={t.core.seasonStatuses[season.status]}
-            />
-          </span>
-        }
-      />
-      <SeasonTabs slug={season.slug} t={t} />
+    <PageContainer className="board-page">
       <BoardLiveRefresh seasonId={season.id} />
-      <div className="mt-6">
-        <BoardView key={`${screen.boardId}:${screen.props.initialPosition ?? ""}`} {...screen.props} />
-      </div>
-      <ul className="mt-8 flex flex-wrap gap-x-5 gap-y-2">
+      <BoardView key={`${screen.boardId}:${screen.props.initialPosition ?? ""}`} {...screen.props}
+        seasonSlug={season.slug}
+        seasonTitle={season.title}
+        seasonStatus={<StatusBadge kind="season" status={season.status} label={t.core.seasonStatuses[season.status]} />}
+        seasonNav={<>
+          <LiveBadge seasonId={season.id} labels={{
+            online: t.feed.live, offline: t.feed.offline, syncing: t.feed.updating, watching: t.feed.watching,
+          }} />
+          <SeasonTabs slug={season.slug} t={t} />
+        </>}
+      />
+      <ul className="board-context mt-8 flex flex-wrap gap-x-5 gap-y-2">
         {(Object.keys(CELL_THEME) as Array<keyof typeof CELL_THEME>)
           .filter((type) => type !== "normal")
           .map((type) => (
